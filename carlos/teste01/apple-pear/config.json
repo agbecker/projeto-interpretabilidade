@@ -1,0 +1,32 @@
+{
+  "usuario": "alvaro",
+  "teste": "teste01",
+  "classes": [
+    "apple",
+    "pear"
+  ],
+  "seed": 42,
+  "data_dir": "/content/data",
+  "val_frac": 0.1,
+  "img_size": 32,
+  "augment": true,
+  "batch_size": 128,
+  "num_workers": 2,
+  "model_variant": "cifar",
+  "dropout": 0.5,
+  "epochs": 200,
+  "lr": 0.05,
+  "momentum": 0.9,
+  "weight_decay": 0.0005,
+  "label_smoothing": 0.0,
+  "amp": true,
+  "device": "auto",
+  "selected": [
+    0,
+    57
+  ],
+  "class_names": [
+    "apple",
+    "pear"
+  ]
+}

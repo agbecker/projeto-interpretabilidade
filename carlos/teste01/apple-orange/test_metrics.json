@@ -1,0 +1,9 @@
+{
+  "test_acc": 0.945,
+  "per_class": {
+    "apple": 0.95,
+    "orange": 0.94
+  },
+  "best_epoch": 144,
+  "val_acc": 0.95
+}
