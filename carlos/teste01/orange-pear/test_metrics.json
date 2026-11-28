@@ -1,9 +1,0 @@
-{
-  "test_acc": 0.905,
-  "per_class": {
-    "orange": 0.92,
-    "pear": 0.89
-  },
-  "best_epoch": 37,
-  "val_acc": 0.92
-}
