@@ -1,0 +1,99 @@
+% Resumo de 1 página do experimento (compilar com: xelatex resumo-experimento.tex)
+\documentclass[9pt,a4paper]{extarticle}
+\usepackage[margin=1.25cm,top=1.0cm,bottom=1.0cm]{geometry}
+\usepackage{fontspec}
+\usepackage{amsmath}
+\usepackage{graphicx}
+\usepackage{multicol}
+\usepackage{enumitem}
+\usepackage{xcolor}
+\usepackage{booktabs}
+\usepackage{ragged2e}
+\usepackage{microtype}
+\usepackage[hidelinks]{hyperref}
+
+\definecolor{azul}{HTML}{2A78D6}
+\definecolor{verm}{HTML}{C8332F}
+\setlength{\columnsep}{0.55cm}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{2.5pt}
+\setlist{nosep,leftmargin=1.1em}
+\newcommand{\secao}[1]{\vspace{3pt}{\color{azul}\bfseries\large #1}\par\vspace{1pt}}
+\newcommand{\hip}[1]{{\color{verm}\bfseries #1}}
+\hyphenpenalty=10000
+\exhyphenpenalty=10000
+\pagestyle{empty}
+
+\begin{document}
+\RaggedRight
+
+{\LARGE\bfseries A ideia de ``maçã'' de uma rede depende de contra quem ela aprendeu?}\par\vspace{2pt}
+{\small Leonardo Azzi Martins · Interpretabilidade de Aprendizado de Máquina · protótipo, novembro de 2026}\par
+\vspace{3pt}\hrule\vspace{4pt}
+
+\begin{multicols}{2}
+
+\secao{1. A pergunta}
+Um classificador não aprende o que é uma maçã ``em si''. Ele aprende o que \emph{separa} a maçã das outras classes da tarefa. Se a rede só precisa distinguir maçã de laranja, a cor pode bastar; se precisa distinguir maçã de pera, a cor ajuda menos. Então perguntamos: \textbf{a representação interna da classe \texttt{apple} muda conforme a classe treinada junto com ela? Em que camadas, e de que forma?}
+
+\secao{2. O experimento}
+\begin{itemize}
+  \item \textbf{Modelo e dados:} VGG16 com BatchNorm (13 camadas conv), treinada do zero em imagens 32×32 do CIFAR-100.
+  \item \textbf{Tarefas de 3 classes:} \texttt{apple} + \texttt{cloud} (âncora fixa) + \textbf{um parceiro}. Sem a âncora, numa tarefa binária a seed decidia qual classe ``ficava'' com os canais.
+  \item \textbf{6 parceiros:} \texttt{pear} (fruta parecida), \texttt{orange} (fruta de outra cor), \texttt{orange} \emph{sem cor} (treino com matiz aleatória e 50\% das imagens em cinza), \texttt{sweet\_pepper} (liso e brilhante, vermelho/verde), \texttt{poppy} (flor vermelha) e \texttt{otter} (animal marrom).
+  \item \textbf{Repetições:} 5 seeds por parceiro, 30 redes no total. Treino: 200 épocas, SGD + OneCycle (lr 0,02), dropout 0,3. Todas chegam a 0,91–0,97 de acurácia de validação, com o mesmo split de dados e o checkpoint da época final.
+\end{itemize}
+
+\secao{3. Como comparamos duas redes}
+\begin{itemize}
+  \item \textbf{Ativações:} passamos as \textbf{100 maçãs de teste} (nenhuma rede as viu) e registramos as ativações de cada camada.
+  \item \textbf{CKA} (\emph{Centered Kernel Alignment}) compara a \emph{geometria} dessas ativações: quais maçãs ficam perto de quais. Vale 1 se a geometria for igual, mesmo com neurônios em outra ordem ou outra escala, e 0 se não houver relação. Usamos a versão \emph{debiased} (HSIC não viesado), porque com só 100 imagens o CKA clássico superestima a similaridade.
+  \item \textbf{Piso de ruído:} duas redes com o \emph{mesmo} parceiro e seeds diferentes já diferem um pouco. O efeito do parceiro é \(\Delta = \text{piso} - \text{CKA entre parceiros}\). Uma diferença só é atribuída ao parceiro (critério conservador) quando \emph{todos} os 20 pares de seeds entre parceiros ficam abaixo de \emph{todos} os 10 pares do piso de cada um. Uma rede sem treino dá a referência de ``nenhuma relação''.
+  \item \textbf{Para entender \emph{como} muda:}
+  \begin{itemize}
+    \item a \emph{margem} de cada maçã (logit de apple − maior logit rival);
+    \item a \emph{tipicidade}: as redes concordam sobre quais maçãs são mais ``apple''? (Spearman das margens);
+    \item a correlação da margem com atributos simples de pixel (vermelho, verde, brilho, fundo);
+    \item RSA com a cor média e com o layout de luminância das imagens.
+  \end{itemize}
+\end{itemize}
+
+\secao{4. Hipóteses e resultados}
+\hip{H1 — O parceiro muda \texttt{apple} além do ruído de seed, nas camadas profundas.} \textbf{Confirmada.}
+\begin{itemize}
+  \item Até conv3, a maioria dos pares fica perto do piso: as features iniciais (bordas, cores) são compartilhadas.
+  \item A partir de conv4, os 15 pares ficam abaixo dos dois pisos.
+  \item Em conv5\_3, o CKA entre parceiros (0,03–0,34) está mais perto do valor contra a rede aleatória (0,02–0,15) que do piso (0,67–0,82).
+\end{itemize}
+
+\hip{H2 — O tamanho do efeito segue a diferença visual, não a semântica.} \textbf{Apoio parcial.}
+\begin{itemize}
+  \item Tirar a cor do treino produz as 5 maiores mudanças.
+  \item Entre parceiros coloridos, duas frutas (pear × orange, Δ = 0,21) mudam tanto quanto legume × flor (sweet\_pepper × poppy, Δ = 0,20).
+  \item \texttt{otter} dá resultados mistos entre os pares.
+\end{itemize}
+
+\hip{H3 — Cada parceiro faz a rede ``desconfiar'' das maçãs parecidas com ele.} \textbf{Confirmada.}
+\begin{itemize}
+  \item Seeds do mesmo parceiro concordam sobre quais maçãs são típicas (\(\rho\) = 0,78–0,88); parceiros diferentes, não (0,10–0,56).
+  \item Com \texttt{pear}, as maçãs verdes perdem confiança; com \texttt{orange}, as amarelas e brilhantes; com \texttt{sweet\_pepper}, as vermelhas lisas que lembram pimentão.
+\end{itemize}
+
+\hip{H4 — Sem cor, \texttt{apple} passa a ser codificada pela forma.} \textbf{Confirmada.} A rede \emph{sem cor} quase não organiza as maçãs por cor desde conv1. Por outro lado, a correlação com o layout de luminância sobe em conv3–4, acima de todas as outras redes.
+
+\secao{5. Conclusão e limitações}
+A representação de uma classe é \textbf{relacional}: a rede aprende ``maçã'' por contraste com as outras classes. A mudança aparece nas camadas profundas e muda até quais exemplos parecem típicos.
+\begin{itemize}
+  \item \textbf{Parceiros:} só 5 parceiros, o que não basta para correlacionar uma medida de distância visual com Δ.
+  \item \textbf{Convergência:} conv5 ainda mudava no fim do treino, por isso o resumo usa conv4\_3.
+  \item \textbf{Atributos:} são medidas simples de pixel.
+\end{itemize}
+\textbf{Próximos passos:} mais parceiros, outras classes-alvo e testes causais (ablação de canais).
+
+\end{multicols}
+\vspace{-2pt}
+\begin{center}
+\includegraphics[width=0.9\linewidth]{figura_resumo.pdf}\par\vspace{-2pt}
+\begin{minipage}{0.9\linewidth}\footnotesize\textbf{Figura.} (a) CKA médio por camada (faixa = mín–máx): entre seeds do mesmo parceiro, entre parceiros diferentes e contra uma rede aleatória. (b) Δ em conv4\_3 para os 15 pares de parceiros (dados do lote de 30 redes).\end{minipage}
+\end{center}
+\end{document}
