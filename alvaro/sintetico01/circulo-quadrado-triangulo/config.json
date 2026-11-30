@@ -1,0 +1,46 @@
+{
+  "usuario": "alvaro",
+  "teste": "sintetico01",
+  "classes": null,
+  "seed": 42,
+  "dataset": "sintetico",
+  "data_dir": "/home/agbecker/projeto-interpretabilidade/dataset_sintetico",
+  "split": [
+    0.7,
+    0.2,
+    0.1
+  ],
+  "img_size": 256,
+  "augment": true,
+  "batch_size": 64,
+  "num_workers": 4,
+  "model_variant": "cifar",
+  "dropout": 0.5,
+  "epochs": 30,
+  "lr": 0.05,
+  "momentum": 0.9,
+  "weight_decay": 0.0005,
+  "label_smoothing": 0.0,
+  "amp": true,
+  "device": "auto",
+  "norm_mean": [
+    0.9240354299545288,
+    0.906457781791687,
+    0.9359306693077087
+  ],
+  "norm_std": [
+    0.2628512680530548,
+    0.2892483174800873,
+    0.24295586347579956
+  ],
+  "selected": [
+    0,
+    1,
+    2
+  ],
+  "class_names": [
+    "circulo",
+    "quadrado",
+    "triangulo"
+  ]
+}
