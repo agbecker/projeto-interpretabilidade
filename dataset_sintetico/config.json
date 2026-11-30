@@ -1,0 +1,50 @@
+{
+  "config": {
+    "pasta_saida": "dataset_sintetico",
+    "tamanho_imagem": 256,
+    "cor_fundo": [
+      255,
+      255,
+      255
+    ],
+    "por_classe": 1000,
+    "formas_por_imagem": [
+      1,
+      4
+    ],
+    "tamanho_forma": [
+      30,
+      100
+    ],
+    "margem": 4,
+    "permitir_sobreposicao": false,
+    "supersampling": 4,
+    "seed": 42
+  },
+  "classes": {
+    "triangulo": {
+      "forma": "triangulo",
+      "cor": [
+        0,
+        255,
+        0
+      ]
+    },
+    "quadrado": {
+      "forma": "quadrado",
+      "cor": [
+        0,
+        0,
+        255
+      ]
+    },
+    "circulo": {
+      "forma": "circulo",
+      "cor": [
+        255,
+        0,
+        0
+      ]
+    }
+  }
+}
