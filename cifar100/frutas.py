@@ -35,7 +35,7 @@ from common import CIFAR100_MEAN, CIFAR100_STD, build_model, classes_dirname, co
 # Caminhos (podem ser trocados por variáveis de ambiente)
 DATA_DIR = Path(os.environ.get("CIFAR_DIR", REPO / "data"))       # CIFAR-100 (baixado na primeira vez)
 RUNS = Path(os.environ.get("CIFAR_RUNS", AQUI / "runs"))           # pesos, histórico e métricas de cada rede
-MODELS = Path(os.environ.get("MODELS_DIR", REPO / "models"))       # pesos exportados (lidos pelo CRAFT e pelo CKA)
+MODELS = Path(os.environ.get("MODELS_DIR", REPO / "cifar100" / "models"))       # pesos exportados (lidos pelo CRAFT e pelo CKA)
 USUARIO = "gabriel"
 DEV = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 EPOCAS = 200
