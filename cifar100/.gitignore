@@ -1,0 +1,2 @@
+# pesos de cada run (melhor validação e última época); os pesos exportados ficam em ../models/
+runs/**/*.pt
