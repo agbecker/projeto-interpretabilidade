@@ -1,17 +1,20 @@
-"""Modelos experimentais no CIFAR-100 (issue #4) · a representação de 'apple' depende das classes treinadas junto?
+"""Modelos experimentais no CIFAR-100 · a representação de 'apple' depende das classes treinadas junto?
 
-Usa o common.py do repositório (VGG16-BN para 32 × 32, nomes das camadas) e os hiperparâmetros do base.ipynb
-(SGD com Nesterov, lr 0,05, OneCycle, 200 épocas, lote 128, dropout 0,5, recorte com margem 4 + espelhamento, AMP).
-O notebook treino_cifar100.ipynb treina as redes e exporta os pesos para models/ (exportar_models).
+Segue o PROTOCOLO.md da raiz do repositório. Usa o common.py (VGG16-BN para 32 × 32, nomes das camadas) e os
+hiperparâmetros do base.ipynb (SGD com Nesterov, lr 0,05, OneCycle, 200 épocas, lote 128, dropout 0,5, recorte com
+margem 4 + espelhamento, AMP). O notebook treino_cifar100.ipynb treina as redes e exporta os pesos para models/.
 
-Desenho
-- Classe de referência: apple. Todas as tarefas têm 3 ou 4 classes (nunca binárias).
+Desenho (PROTOCOLO.md, seção 1)
+- Referência: apple. Rivais escolhidos por papel: Rc = sweet_pepper (cor), Rf = orange (forma),
+  Rp = pear (próximo) e Rd = cloud (distante).
+- Condições: a 'completa' (apple + os 4 rivais) e uma remoção por rival ('sem_Rc', ...), cada uma com e sem
+  'outros' (sufixo '_sem_outros'): 10 condições. O efeito do rival X é sempre completa × sem X, no mesmo mundo.
 - 'outros' = "nem A nem B": imagens de 40 classes sorteadas do CIFAR-100 (sempre as mesmas imagens).
-- Condições: troca do vizinho da maçã (pear, sweet_pepper, cloud), remoção do vizinho e uma versão sem 'outros'.
 - 5 sementes por condição; a divisão treino/validação é fixa (a semente muda inicialização, ordem dos lotes
-  e augmentation), como no experimento de referência do grupo.
-- As análises usam o checkpoint da última época (todas as redes no mesmo ponto do treino); o checkpoint da
-  melhor validação também é salvo (model.pt, no formato do pipeline).
+  e augmentation).
+- As análises usam o checkpoint da última época; redes com acurácia da apple abaixo de LIMIAR_EXCLUSAO ficam
+  registradas, mas fora das análises (sementes_validas).
+- As condições do desenho anterior (laranja fixa + vizinho trocado) estão em runs/legado/.
 """
 import json
 import os
@@ -42,24 +45,41 @@ EPOCAS = 200
 SEMENTES = [0, 1, 2, 3, 4]
 REFERENCIA = "apple"
 
-CONDICOES = {
-    "pera":            ["apple", "orange", "pear", "outros"],
-    "pimentao":        ["apple", "orange", "sweet_pepper", "outros"],
-    "nuvem":           ["apple", "orange", "cloud", "outros"],
-    "sem_vizinho":     ["apple", "orange", "outros"],
-    "pera_sem_outros": ["apple", "orange", "pear"],
-}
-TITULO = {
-    "pera": "pera", "pimentao": "pimentão", "nuvem": "nuvem", "sem_vizinho": "sem vizinho",
-    "pera_sem_outros": "pera, sem 'outros'",
-}
-DESCRICAO = {
-    "pera": "maçã · laranja · pera · outros (vizinho parecido, mesma categoria)",
-    "pimentao": "maçã · laranja · pimentão · outros (vizinho parecido na cor e no brilho, outra categoria)",
-    "nuvem": "maçã · laranja · nuvem · outros (vizinho distante)",
-    "sem_vizinho": "maçã · laranja · outros (vizinho removido)",
-    "pera_sem_outros": "maçã · laranja · pera (sem a classe 'nem A nem B')",
-}
+LIMIAR_EXCLUSAO = 0.7                                # acurácia mínima da apple (última época) para entrar nas análises
+
+# rivais por papel (PROTOCOLO.md, seção 1), na ordem em que entram nas tarefas
+RIVAIS = {"Rc": "sweet_pepper", "Rf": "orange", "Rp": "pear", "Rd": "cloud"}
+PAPEL = {"Rc": "rival de cor", "Rf": "rival de forma", "Rp": "rival próximo", "Rd": "rival distante"}
+NOME_PT = {"apple": "maçã", "orange": "laranja", "pear": "pera", "sweet_pepper": "pimentão", "cloud": "nuvem",
+           "mushroom": "cogumelo", "poppy": "papoula", "rose": "rosa", "tulip": "tulipa", "outros": "outros"}
+MUNDOS = {"com": "com 'outros'", "sem": "sem 'outros'"}
+
+
+def _montar_condicoes():
+    """completa + uma remoção por rival, com e sem 'outros' (10 condições)."""
+    cond, mundo, removido = {}, {}, {}
+    for m in MUNDOS:
+        suf = "" if m == "com" else "_sem_outros"
+        extra = ["outros"] if m == "com" else []
+        for papel in [None, *RIVAIS]:
+            nome = ("completa" if papel is None else f"sem_{papel}") + suf
+            cond[nome] = [REFERENCIA] + [c for p, c in RIVAIS.items() if p != papel] + extra
+            mundo[nome], removido[nome] = m, papel
+    return cond, mundo, removido
+
+
+CONDICOES, MUNDO, REMOVIDO = _montar_condicoes()
+CONTROLE = {"com": "completa", "sem": "completa_sem_outros"}       # controle de cada mundo
+
+
+def condicao(papel, mundo):
+    """Nome da condição sem o rival `papel` (None = completa) no `mundo` ('com' ou 'sem'), ou None se não existir."""
+    return next((c for c in CONDICOES if MUNDO[c] == mundo and REMOVIDO[c] == papel), None)
+
+
+TITULO = {c: ("completa" if REMOVIDO[c] is None else f"sem {REMOVIDO[c]} ({NOME_PT[RIVAIS[REMOVIDO[c]]]})")
+             + ("" if MUNDO[c] == "com" else ", sem 'outros'") for c in CONDICOES}
+DESCRICAO = {c: " · ".join(NOME_PT[k] for k in cl) for c, cl in CONDICOES.items()}
 # classes que nunca entram em 'outros' (frutas/legumes, o vizinho distante e flores vermelhas parecidas com maçã)
 EXCLUIDAS_DE_OUTROS = ["apple", "orange", "pear", "sweet_pepper", "mushroom", "cloud",
                        "poppy", "rose", "tulip", "orchid", "sunflower"]
@@ -329,9 +349,28 @@ def aleatoria(semente, K=4):
     return _CACHE[chave]
 
 
+def acuracia_referencia(cond, semente):
+    """Acurácia de teste da referência na última época (None se a rede não foi treinada)."""
+    arq = run_dir(cond, semente) / "test_metrics.json"
+    if not arq.is_file():
+        return None
+    return json.loads(arq.read_text(encoding="utf-8"))["final"]["per_class"][REFERENCIA]
+
+
+def sementes_validas(cond):
+    """Sementes treinadas cuja acurácia da referência é ≥ LIMIAR_EXCLUSAO (PROTOCOLO.md, 4.1)."""
+    return [s for s in SEMENTES if (run_dir(cond, s) / "model_final.pt").is_file()
+            and (acuracia_referencia(cond, s) or 0) >= LIMIAR_EXCLUSAO]
+
+
+def excluidas():
+    """Redes treinadas que ficam fora das análises pelo critério de exclusão."""
+    return [(c, s) for c in CONDICOES for s in SEMENTES
+            if (run_dir(c, s) / "model_final.pt").is_file() and s not in sementes_validas(c)]
+
+
 def todos(condicoes=None):
-    return [carregar(c, s) for c in (condicoes or CONDICOES) for s in SEMENTES
-            if (run_dir(c, s) / "model_final.pt").is_file()]
+    return [carregar(c, s) for c in (condicoes or CONDICOES) for s in sementes_validas(c)]
 
 
 CAMADAS = [f"conv{b}_{i}" for b, n in ((1, 2), (2, 2), (3, 3), (4, 3), (5, 3)) for i in range(1, n + 1)] + ["fc1"]
