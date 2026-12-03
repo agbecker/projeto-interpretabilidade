@@ -1,0 +1,19 @@
+{
+ "condicao": "tomate",
+ "classes": [
+  "maçã",
+  "laranja",
+  "tomate",
+  "outros"
+ ],
+ "tam": 96,
+ "cinza": false,
+ "seed": 4,
+ "epochs": 200,
+ "lr": 0.05,
+ "momentum": 0.9,
+ "weight_decay": 0.0005,
+ "batch_size": 128,
+ "dropout": 0.5,
+ "augment": true
+}
