@@ -1,17 +1,25 @@
 """Análises do experimento das frutas no CIFAR-100 (os modelos vêm de frutas.py), na ordem do PROTOCOLO.md.
 
-Núcleo (seção 4 do protocolo): 4.1 desempenho (acuracia, matriz_confusao), 4.2 CKA (cka_camadas, piso_por_condicao,
-efeito_rivais) e 4.4 especificidade (especificidade, destino). O CRAFT (4.3) fica em conceitos/.
-Fora do núcleo (seção 7): transformações, estímulos sintéticos, feature visualization, canais e tipicidade.
+Desenho por adição: base = maçã + ônibus (âncora) + outros; nulo = base + teclado; cada rival somado sozinho à
+base ('com_<rival>'), em ranking de semelhança definido a priori (fr.RIVAIS); os extremos também sem 'outros'.
 
-Regra do protocolo: o efeito do rival X é sempre a comparação "completa × sem X" dentro do mesmo mundo (com ou sem
-'outros'). Nenhuma função compara duas condições de remoção entre si (seria uma troca de rivais).
+Núcleo (seção 4 do protocolo):
+- 4.1 desempenho: desenho, acuracia, matriz_confusao
+- 4.2 CKA: cka_camadas, piso_por_condicao, efeito_rivais (efeito líquido e dose–resposta contra o ranking)
+- 4.3 dependência de pistas: dependencia_pistas (usa transformacoes)
+- 4.4 complexidade: dimensionalidade (o CRAFT fica em conceitos/)
+- 4.5 especificidade: especificidade, destino
+Fora do núcleo (seção 7): estímulos sintéticos, feature visualization, canais e tipicidade.
 
-Cada função calcula, desenha (e salva em figuras/) e devolve uma tabela. As figuras usam a média sobre as sementes
+Regras do protocolo: o efeito do rival X é sempre base × com_X, e o efeito líquido é esse efeito menos o do nulo
+(base × nulo). Duas condições com rivais diferentes nunca são comparadas entre si (seria uma troca). O efeito de
+'outros' é com_X × com_X_sem_outros, só nos extremos.
+
+Cada função calcula, desenha (e salva em figuras/) e devolve tabelas. As figuras usam a média sobre as sementes
 válidas de cada condição (frutas.sementes_validas); os pontos individuais mostram a variação entre sementes.
 """
 import json
-from itertools import combinations
+from itertools import combinations, permutations
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -19,7 +27,7 @@ import pandas as pd
 import torch
 import torch.nn.functional as F
 from matplotlib.colors import hsv_to_rgb, rgb_to_hsv
-from scipy.stats import spearmanr
+from scipy.stats import rankdata, spearmanr
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import roc_auc_score
 from sklearn.model_selection import StratifiedKFold, cross_val_score
@@ -35,15 +43,18 @@ import cka as ckalib  # noqa: E402  (biblioteca de CKA compartilhada do reposit�
 
 FIG = fr.AQUI / "figuras"
 RES = fr.AQUI / "resultados"
-# cor e marcador pelo rival removido (None = completa); o mundo sem 'outros' usa linha tracejada e marcador vazado
-COR_PAPEL = {None: "#52514e", "Rc": "#e34948", "Rf": "#eb6834", "Rp": "#2a78d6", "Rd": "#1baf7a"}
-MARCA_PAPEL = {None: "o", "Rc": "s", "Rf": "D", "Rp": "^", "Rd": "v"}
-COR = {c: COR_PAPEL[fr.REMOVIDO[c]] for c in fr.CONDICOES}
-MARCA = {c: MARCA_PAPEL[fr.REMOVIDO[c]] for c in fr.CONDICOES}
+# cores: rivais pelo ranking (1 = escuro, 8 = claro); base cinza; nulo preto. Sem 'outros': linha tracejada e
+# marcador vazado.
+_CORES_RANK = plt.get_cmap("viridis")(np.linspace(0.0, 0.88, len(fr.RIVAIS)))
+COR_RIVAL = {r: _CORES_RANK[k] for k, r in enumerate(fr.RIVAIS)}
+COR = {c: ("#8a8984" if fr.TIPO[c] == "base" else "#111111" if fr.TIPO[c] == "nulo" else COR_RIVAL[fr.RIVAL[c]])
+       for c in fr.CONDICOES}
+MARCA = {c: {"base": "s", "nulo": "X", "rival": "o"}[fr.TIPO[c]] for c in fr.CONDICOES}
 LINHA = {c: "-" if fr.MUNDO[c] == "com" else "--" for c in fr.CONDICOES}
 TINTA, TINTA2, GRADE = "#222222", "#666666", "#e6e6e3"
 NOME_PT = fr.NOME_PT
-SONDAS_PARECIDAS = ["poppy", "rose", "tulip"]               # vermelhas/redondas, nunca treinadas (PROTOCOLO.md, 4.4)
+SONDAS_PARECIDAS = ["poppy", "rose", "tulip"]               # vermelhas/redondas, nunca treinadas (PROTOCOLO.md, 4.5)
+CAMADAS_PRINCIPAIS = ["conv5_3", "fc1"]                     # camadas do teste principal (PROTOCOLO.md, seção 5)
 plt.rcParams.update({"font.size": 9, "axes.edgecolor": "#bbbbbb", "axes.labelcolor": TINTA2, "xtick.color": TINTA2,
                      "ytick.color": TINTA2, "axes.spines.top": False, "axes.spines.right": False,
                      "axes.titlesize": 9.5, "axes.titlecolor": TINTA, "axes.titlelocation": "left"})
@@ -58,18 +69,14 @@ def _salvar(fig, nome):
 
 
 def condicoes():
-    """Condições com pelo menos 2 sementes válidas (treinadas e acima do limiar de exclusão)."""
+    """Condições com pelo menos 2 sementes válidas (treinadas e acima do limiar de exclusão), na ordem: base, nulo,
+    rivais pelo ranking, extremos sem 'outros'."""
     return [c for c in fr.CONDICOES if len(fr.sementes_validas(c)) >= 2]
 
 
 def _ms(v):
     v = np.asarray(v, float)
     return f"{np.nanmean(v):.2f} ± {np.nanstd(v):.2f}"
-
-
-def _rivais(cond):
-    """Rivais presentes numa condição (classes do CIFAR-100)."""
-    return [c for c in fr.CONDICOES[cond] if c not in (fr.REFERENCIA, "outros")]
 
 
 def _pt(c):
@@ -81,44 +88,79 @@ def _mfc(c):
     return COR[c] if fr.MUNDO[c] == "com" else "white"
 
 
-def _pares_permitidos(cs):
-    """Os pares de condições que medem efeitos (PROTOCOLO.md, seção 1): controle × remoção no mesmo mundo e
-    completa com × sem 'outros'. Devolve [(controle, outra, mundo, efeito)]."""
+def _rivais_com(cs):
+    """Rivais cuja condição com 'outros' está disponível, na ordem do ranking."""
+    return [r for r in fr.RIVAIS if f"com_{r}" in cs]
+
+
+def _contrastes(cs):
+    """Os únicos pares de condições que medem efeitos (PROTOCOLO.md, 1.5): base × nulo, base × com_X e, nos
+    extremos, com_X × com_X_sem_outros. Devolve [(a, b, efeito, tipo)], tipo ∈ {'nulo', 'rival', 'outros'}."""
     pares = []
-    for m in fr.MUNDOS:
-        ctrl = fr.CONTROLE[m]
-        for papel in fr.RIVAIS:
-            c = fr.condicao(papel, m)
-            if ctrl in cs and c in cs:
-                pares.append((ctrl, c, m, papel))
-    if fr.CONTROLE["com"] in cs and fr.CONTROLE["sem"] in cs:
-        pares.append((fr.CONTROLE["com"], fr.CONTROLE["sem"], "—", "outros"))
+    if "base" in cs and "nulo" in cs:
+        pares.append(("base", "nulo", "nulo", "nulo"))
+    if "base" in cs:
+        pares += [("base", f"com_{r}", r, "rival") for r in _rivais_com(cs)]
+    pares += [(fr.PAR_OUTROS[c], c, fr.RIVAL[c], "outros") for c in cs
+              if fr.MUNDO[c] == "sem" and fr.PAR_OUTROS[c] in cs]
     return pares
+
+
+def _spearman_perm(x, y):
+    """Spearman entre x e y, com p bilateral por permutação de y (exata até 8 pontos; 20 000 sorteios acima)."""
+    x, y = np.asarray(x, float), np.asarray(y, float)
+    ok = ~(np.isnan(x) | np.isnan(y))
+    x, y = x[ok], y[ok]
+    n = len(x)
+    if n < 3:
+        return np.nan, np.nan, n
+    rx, ry = rankdata(x), rankdata(y)
+    if np.ptp(rx) == 0 or np.ptp(ry) == 0:                    # efeito constante: ρ indefinido
+        return np.nan, np.nan, n
+    rho = np.corrcoef(rx, ry)[0, 1]
+    if n <= 8:
+        perms = np.array(list(permutations(ry)))
+    else:
+        rng = np.random.default_rng(0)
+        perms = np.array([rng.permutation(ry) for _ in range(20000)])
+    rp = (perms - perms.mean(1, keepdims=True)) @ (rx - rx.mean())
+    rp /= np.linalg.norm(perms - perms.mean(1, keepdims=True), axis=1) * np.linalg.norm(rx - rx.mean())
+    return float(rho), float(np.mean(np.abs(rp) >= abs(rho) - 1e-12)), n
+
+
+def _dose(valores, rotulo):
+    """valores: {rival: efeito líquido}. Devolve uma linha com ρ de Spearman (ranking × efeito), p e n."""
+    rs = [r for r in fr.RIVAIS if r in valores]
+    rho, p, n = _spearman_perm([fr.RANKING[r] for r in rs], [valores[r] for r in rs])
+    return {"medida": rotulo, "ρ (ranking × efeito líquido)": rho, "p (permutação)": p, "rivais": n}
 
 
 def amostras(n=8):
     """Exemplos de teste de cada classe usada no experimento."""
-    classes = [fr.REFERENCIA, *fr.RIVAIS.values(), "outros"]
+    classes = [fr.REFERENCIA, fr.ANCORA, fr.ANCORA_NULO, *fr.RIVAIS, "outros"]
     fig, axs = plt.subplots(len(classes), n, figsize=(1.0 * n, 1.05 * len(classes)))
     for i, c in enumerate(classes):
         X = fr.imagens_teste(c)[:n]
         for j in range(n):
             axs[i, j].imshow(X[j].permute(1, 2, 0).numpy()); axs[i, j].set_xticks([]); axs[i, j].set_yticks([])
-        axs[i, 0].set_ylabel(_pt(c), fontsize=8)
+        rot = _pt(c) + (f" ({fr.RANKING[c]})" if c in fr.RANKING else "")
+        axs[i, 0].set_ylabel(rot, fontsize=8)
     fig.tight_layout(pad=0.2)
     _salvar(fig, "amostras")
 
 
 def desenho():
-    """Tabela das condições do protocolo: classes, mundo, rival removido e sementes treinadas/válidas."""
+    """Tabela das condições do protocolo: classes, tipo, ranking do rival, épocas e sementes treinadas/válidas."""
     linhas = []
     for c, cl in fr.CONDICOES.items():
         treinadas = [s for s in fr.SEMENTES if (fr.run_dir(c, s) / "model_final.pt").is_file()]
-        papel = fr.REMOVIDO[c]
-        linhas.append({"condição": c, "mundo": fr.MUNDOS[fr.MUNDO[c]],
-                       "papel na análise": "controle" if papel is None else f"efeito de {papel} ({fr.PAPEL[papel]})",
-                       "classes": " · ".join(_pt(k) for k in cl), "K": len(cl),
-                       "treinadas": len(treinadas), "válidas": len(fr.sementes_validas(c))})
+        r = fr.RIVAL[c]
+        papel = {"base": "controle", "nulo": "efeito de mais uma classe"}.get(fr.TIPO[c], f"efeito de {_pt(r)}")
+        if fr.MUNDO[c] == "sem":
+            papel = f"efeito de 'outros' dado {_pt(r)}"
+        linhas.append({"condição": c, "papel na análise": papel, "ranking": fr.RANKING.get(r, "–"),
+                       "mundo": fr.MUNDOS[fr.MUNDO[c]], "classes": " · ".join(_pt(k) for k in cl), "K": len(cl),
+                       "épocas": fr.epocas_da(c), "treinadas": len(treinadas), "válidas": len(fr.sementes_validas(c))})
     return pd.DataFrame(linhas).set_index("condição")
 
 
@@ -126,10 +168,10 @@ def desenho():
 # 4.1 desempenho
 # ======================================================================================
 def acuracia():
-    """Acurácia de teste (última época) global e por classe, média ± dp das sementes válidas. As redes abaixo de
-    LIMIAR_EXCLUSAO aparecem na tabela por rede (coluna 'excluída'), mas não entram no resumo."""
+    """Acurácia de teste (última época) global e por classe, média ± dp das sementes válidas. A coluna 'rival' é a
+    acurácia do rival de cada condição. As redes abaixo de LIMIAR_EXCLUSAO aparecem em _MEM['acuracia'] (coluna
+    'excluída'), mas não entram no resumo."""
     linhas = []
-    classes = [fr.REFERENCIA, *fr.RIVAIS.values(), "outros"]
     for c in fr.CONDICOES:
         validas = fr.sementes_validas(c)
         for s in fr.SEMENTES:
@@ -138,10 +180,12 @@ def acuracia():
                 continue
             m = json.loads(arq.read_text(encoding="utf-8"))
             f = m["final"]
-            lin = {"condição": fr.TITULO[c], "semente": s, "excluída": s not in validas, "teste": f["test_acc"]}
-            lin.update({_pt(k): f["per_class"].get(k, np.nan) for k in classes})
-            lin["época da melhor validação"] = m["melhor_val"]["epoch"]
-            linhas.append(lin)
+            pc = f["per_class"]
+            linhas.append({"condição": fr.TITULO[c], "semente": s, "excluída": s not in validas, "teste": f["test_acc"],
+                           "maçã": pc[fr.REFERENCIA], "ônibus (âncora)": pc.get(fr.ANCORA, np.nan),
+                           "rival": pc.get(fr.RIVAL[c], np.nan) if fr.RIVAL[c] else np.nan,
+                           "teclado (nulo)": pc.get(fr.ANCORA_NULO, np.nan), "outros": pc.get("outros", np.nan),
+                           "época da melhor validação": m["melhor_val"]["epoch"]})
     df = pd.DataFrame(linhas)
     _MEM["acuracia"] = df
     if df.empty:
@@ -149,20 +193,17 @@ def acuracia():
     resumo = (df[~df["excluída"]].drop(columns=["semente", "excluída"])
               .groupby("condição", sort=False).agg(_ms))
     resumo["excluídas"] = df.groupby("condição", sort=False)["excluída"].sum()
-    # curvas de validação (convergência), um painel por mundo
-    cs = condicoes()
-    fig, axs = plt.subplots(1, 2, figsize=(11, 3.1), sharey=True, gridspec_kw={"wspace": 0.06})
-    for ax, mundo in zip(axs, fr.MUNDOS):
-        for c in [c for c in cs if fr.MUNDO[c] == mundo]:
-            H = np.array([json.load(open(fr.run_dir(c, s) / "history.json"))["val_acc"] for s in fr.sementes_validas(c)])
-            ep = np.arange(1, H.shape[1] + 1)
-            ax.plot(ep, H.mean(0), color=COR[c], lw=1.6, ls=LINHA[c], label=fr.TITULO[c])
-            ax.fill_between(ep, H.min(0), H.max(0), color=COR[c], alpha=0.10, lw=0)
-        ax.set_xlabel("época"); ax.set_ylim(0.3, 1.0)
-        ax.yaxis.grid(True, color=GRADE); ax.set_axisbelow(True)
-        ax.legend(frameon=False, fontsize=7.5, loc="lower right")
-        ax.set_title(f"Validação ao longo do treino, {fr.MUNDOS[mundo]}")
-    axs[0].set_ylabel("acurácia de validação")
+    # curvas de validação (convergência); o eixo x é a fração do treino, porque K = 3 treina por mais épocas
+    fig, ax = plt.subplots(figsize=(8, 3.4))
+    for c in condicoes():
+        H = np.array([json.load(open(fr.run_dir(c, s) / "history.json"))["val_acc"] for s in fr.sementes_validas(c)])
+        x = np.arange(1, H.shape[1] + 1) / H.shape[1]
+        ax.plot(x, H.mean(0), color=COR[c], lw=1.4, ls=LINHA[c], label=fr.TITULO[c])
+    ax.set_xlabel("fração do treino (mesmo número de passos em todas as condições)"); ax.set_ylim(0.3, 1.0)
+    ax.set_ylabel("acurácia de validação")
+    ax.yaxis.grid(True, color=GRADE); ax.set_axisbelow(True)
+    ax.legend(frameon=False, fontsize=7, loc="center left", bbox_to_anchor=(1.01, 0.5))
+    ax.set_title("Validação ao longo do treino (média das sementes válidas)")
     _salvar(fig, "curvas_validacao")
     return resumo
 
@@ -190,17 +231,14 @@ def matriz_confusao():
             linhas.append({"condição": fr.TITULO[c], "classe": _pt(cl),
                            "maçã → classe (%)": round(100 * mats[c][ia, k], 1),
                            "classe → maçã (%)": round(100 * mats[c][k, ia], 1)})
-    ncol = max(1, (len(cs) + 1) // 2)
-    fig, axs = plt.subplots(2, ncol, figsize=(2.7 * ncol, 5.6), squeeze=False)
+    ncol = 4
+    nlin = max(1, -(-len(cs) // ncol))
+    fig, axs = plt.subplots(nlin, ncol, figsize=(2.6 * ncol, 2.6 * nlin), squeeze=False)
     for ax in axs.ravel():
         ax.axis("off")
-    for c in cs:
-        mundo_i = 0 if fr.MUNDO[c] == "com" else 1
-        j = [x for x in cs if fr.MUNDO[x] == fr.MUNDO[c]].index(c)
-        if j >= ncol:
-            continue
-        ax = axs[mundo_i, j]; ax.axis("on")
-        M = mats[c]; cl = [_pt(k) for k in fr.CONDICOES[c]]
+    for k, c in enumerate(cs):
+        ax = axs[k // ncol, k % ncol]; ax.axis("on")
+        M = mats[c]; cl = [_pt(x) for x in fr.CONDICOES[c]]
         ax.imshow(M, cmap="Blues", vmin=0, vmax=1)
         for a in range(len(cl)):
             for b in range(len(cl)):
@@ -220,9 +258,9 @@ def matriz_confusao():
 
 
 # ======================================================================================
-# para onde vão as imagens (apoio a 4.1 e 4.4)
+# para onde vão as imagens (apoio a 4.1 e 4.5)
 # ======================================================================================
-SONDAS = [fr.REFERENCIA, *fr.RIVAIS.values(), "mushroom", *SONDAS_PARECIDAS, "outros"]
+SONDAS = [fr.REFERENCIA, *fr.RIVAIS, *SONDAS_PARECIDAS, "outros"]
 
 
 def destino():
@@ -241,7 +279,7 @@ def destino():
     df = pd.DataFrame(linhas)
     _MEM["destino"] = df
     conds = condicoes()
-    fig, axs = plt.subplots(1, 2, figsize=(12, 0.45 * len(conds) + 1.2), gridspec_kw={"wspace": 0.08})
+    fig, axs = plt.subplots(1, 2, figsize=(13, 0.42 * len(conds) + 1.3), gridspec_kw={"wspace": 0.08})
     for ax, col, cmap in zip(axs, ("→ maçã", "→ outros"), ("Reds", "Greys")):
         M = df.groupby(["cond", "sonda"])[col].mean().unstack().loc[conds, SONDAS].values
         ax.imshow(np.nan_to_num(M, nan=0), cmap=cmap, vmin=0, vmax=1, aspect="auto")
@@ -249,14 +287,14 @@ def destino():
             for j, sonda in enumerate(SONDAS):
                 treinada = sonda in fr.CONDICOES[c]
                 txt = "–" if np.isnan(M[i, j]) else f"{100 * M[i, j]:.0f}" + ("*" if treinada else "")
-                ax.text(j, i, txt, ha="center", va="center", fontsize=7.5,
+                ax.text(j, i, txt, ha="center", va="center", fontsize=7,
                         color="white" if (not np.isnan(M[i, j]) and M[i, j] > 0.55) else TINTA)
         ax.set_xticks(range(len(SONDAS)), [_pt(s) for s in SONDAS], rotation=35, ha="right")
         ax.set_yticks(range(len(conds)), [fr.TITULO[c] for c in conds] if ax is axs[0] else [])
         ax.set_title(f"% das imagens de teste classificadas {col[2:]}")
         for sp in ax.spines.values():
             sp.set_visible(False)
-    fig.text(0.1, -0.08, "* = classe presente no treino daquela condição · média das sementes válidas · cada coluna = "
+    fig.text(0.1, -0.06, "* = classe presente no treino daquela condição · média das sementes válidas · cada coluna = "
                          "100 imagens de teste da classe", fontsize=7.5, color=TINTA2)
     _salvar(fig, "destino")
     tab = df.groupby(["cond", "sonda"])[["→ maçã", "p(maçã) média"]].agg(_ms).unstack(0)
@@ -308,17 +346,17 @@ def _pares(conds, a, b):
 
 
 def cka_camadas(classe="apple"):
-    """CKA por camada: entre sementes da mesma condição (piso), entre condições comparáveis (controle × remoção,
-    no mesmo mundo) e contra redes sem treino."""
+    """CKA por camada: entre sementes da mesma condição (piso), nos contrastes do protocolo (base × nulo e base ×
+    com_X) e contra redes sem treino."""
     M, nomes, conds = _grams(classe)
     cs = condicoes()
     dentro = [p for c in cs for p in _pares(conds, c, c)]
-    entre = [p for a, b, mundo, _ in _pares_permitidos(cs) if mundo != "—" for p in _pares(conds, a, b)]
+    entre = [p for a, b, _, t in _contrastes(cs) if t != "outros" for p in _pares(conds, a, b)]
     aleat = [(i, j) for i in np.flatnonzero(conds != "aleatoria") for j in np.flatnonzero(conds == "aleatoria")]
     x = np.arange(len(fr.CAMADAS))
     fig, ax = plt.subplots(figsize=(7.5, 3.4))
     for pares, cor, rot in ((dentro, "#2a78d6", "mesma condição, sementes diferentes (piso)"),
-                            (entre, "#e34948", "completa × sem um rival (mesmo mundo)"),
+                            (entre, "#e34948", "base × (base + uma classe)"),
                             (aleat, "#52514e", "rede treinada × rede sem treino")):
         if not pares:
             continue
@@ -333,7 +371,7 @@ def cka_camadas(classe="apple"):
                  "linha = média, faixa = mín–máx")
     _salvar(fig, f"cka_camadas_{classe}")
     tab = pd.DataFrame({rot: [_ms([M[li, i, j] for i, j in pares]) if pares else "–" for li in range(len(fr.CAMADAS))]
-                        for pares, rot in ((dentro, "piso (mesma condição)"), (entre, "completa × sem X"),
+                        for pares, rot in ((dentro, "piso (mesma condição)"), (entre, "base × (base + 1)"),
                                            (aleat, "× sem treino"))}, index=fr.CAMADAS)
     return tab
 
@@ -355,72 +393,212 @@ def piso_por_condicao(classe="apple"):
 def efeito_rivais(classe="apple"):
     """Efeito de cada rival na representação da referência (PROTOCOLO.md, 4.2).
 
-    Δ(X) = CKA médio dentro das condições − CKA médio entre "completa" e "sem X", no mesmo mundo, camada a camada,
-    com p do teste de permutação exato e o critério conservador (todos os pares entre < todos os pares dentro).
-    Também mede o efeito de 'outros' (completa × completa sem 'outros') e a interação Δ(X) sem − Δ(X) com 'outros'.
+    Δ(X) = CKA médio dentro das condições − CKA médio entre 'base' e 'com_X', camada a camada, com p do teste de
+    permutação exato e o critério conservador (todos os pares entre < todos os pares dentro). O efeito líquido é
+    Δ(X) − Δ(nulo). A dose–resposta é o Spearman entre o ranking do rival e o efeito líquido, nas camadas
+    principais (conv5_3 e fc1), com permutação sobre os rivais. O efeito de 'outros' é com_X × com_X_sem_outros.
 
-    Devolve um dicionário com 'longa' (uma linha por mundo × efeito × camada), 'resumo' (Δ por camada, com
-    * = critério conservador e † = p < 0,05) e 'interação' (Δ sem 'outros' − Δ com 'outros', por rival)."""
+    Devolve um dicionário com 'longa' (uma linha por contraste × camada), 'resumo' (Δ por camada, * = critério
+    conservador, † = p < 0,05), 'líquido' (Δ − Δ nulo, camada × rival), 'dose_resposta' e 'outros'."""
     M, nomes, conds = _grams(classe)
     cs = condicoes()
     linhas = []
-    for ctrl, outra, mundo, efeito in _pares_permitidos(cs):
-        ia, ib = np.flatnonzero(conds == ctrl), np.flatnonzero(conds == outra)
+    for a, b, efeito, tipo in _contrastes(cs):
+        ia, ib = np.flatnonzero(conds == a), np.flatnonzero(conds == b)
         for li, cam in enumerate(fr.CAMADAS):
-            dentro = [M[li, i, j] for c in (ctrl, outra) for i, j in _pares(conds, c, c)]
-            entre = [M[li, i, j] for i, j in _pares(conds, ctrl, outra)]
+            dentro = [M[li, i, j] for c in (a, b) for i, j in _pares(conds, c, c)]
+            entre = [M[li, i, j] for i, j in _pares(conds, a, b)]
             d, p = _permutacao(M[li], ia, ib)
-            linhas.append({"mundo": mundo, "efeito": efeito,
-                           "rival": _pt(fr.RIVAIS[efeito]) if efeito in fr.RIVAIS else "outros",
-                           "camada": cam, "Δ": d, "p": p,
+            linhas.append({"contraste": f"{fr.TITULO[a]} × {fr.TITULO[b]}", "tipo": tipo, "efeito": efeito,
+                           "ranking": fr.RANKING.get(efeito, np.nan), "camada": cam, "Δ": d, "p": p,
                            "critério conservador": bool(dentro) and max(entre) < min(dentro),
                            "piso (média)": np.mean(dentro), "entre (média)": np.mean(entre)})
     longa = pd.DataFrame(linhas)
     if longa.empty:
-        return {"longa": longa, "resumo": longa, "interação": longa}
-    # figura: Δ por camada, uma linha por rival, um painel por mundo + o efeito de 'outros'
+        return {"longa": longa}
+    marca = np.where(longa["critério conservador"], "*", np.where(longa.p < 0.05, "†", ""))
+    longa["Δ (marcado)"] = [f"{d:.2f}{m}" for d, m in zip(longa["Δ"], marca)]
+    base = longa[longa.tipo.isin(["nulo", "rival"])]
+    resumo = base.pivot_table(index="camada", columns="efeito", values="Δ (marcado)", aggfunc="first")
+    resumo = resumo.reindex(index=fr.CAMADAS, columns=[e for e in ["nulo", *fr.RIVAIS] if e in resumo.columns])
+    delta = base.pivot_table(index="camada", columns="efeito", values="Δ", aggfunc="first").reindex(fr.CAMADAS)
+    rivais = [r for r in fr.RIVAIS if r in delta.columns]
+    nulo = delta["nulo"] if "nulo" in delta.columns else pd.Series(0.0, index=delta.index)
+    liquido = pd.DataFrame({r: delta[r] - nulo for r in rivais}, index=fr.CAMADAS)
+    dose = pd.DataFrame([dict(_dose(liquido.loc[cam].to_dict(), f"Δ CKA líquido, {cam}"), camada=cam)
+                         for cam in CAMADAS_PRINCIPAIS])
+    outros = longa[longa.tipo == "outros"].pivot_table(index="camada", columns="efeito", values="Δ (marcado)",
+                                                        aggfunc="first").reindex(fr.CAMADAS)
+    # figura (a): Δ por camada (com o nulo) e Δ líquido por camada, uma linha por rival
     x = np.arange(len(fr.CAMADAS))
-    paineis = [m for m in fr.MUNDOS if (longa.mundo == m).any()] + (["—"] if (longa.mundo == "—").any() else [])
-    fig, axs = plt.subplots(1, len(paineis), figsize=(4.4 * len(paineis), 3.3), sharey=True,
-                            gridspec_kw={"wspace": 0.06}, squeeze=False)
-    for ax, mundo in zip(axs[0], paineis):
-        d_m = longa[longa.mundo == mundo]
-        for efeito in d_m.efeito.unique():
-            d = d_m[d_m.efeito == efeito].set_index("camada").loc[fr.CAMADAS]
-            cor = COR_PAPEL.get(efeito, "#8a8984")
-            mk = MARCA_PAPEL.get(efeito, "X")
-            sig = d.p.values < 0.05
-            rot = (f"{efeito} ({_pt(fr.RIVAIS[efeito])})" if efeito in fr.RIVAIS
-                   else "completa com × sem 'outros'")
-            ax.plot(x, d["Δ"].values, "-", color=cor, lw=2, label=rot)
-            ax.scatter(x[sig], d["Δ"].values[sig], color=cor, marker=mk, s=34, zorder=3, edgecolor="white")
-            ax.scatter(x[~sig], d["Δ"].values[~sig], facecolor="white", edgecolor=cor, marker=mk, s=26, zorder=3)
+    fig, axs = plt.subplots(1, 2, figsize=(11, 3.4), gridspec_kw={"wspace": 0.18})
+    for r in rivais:
+        d = base[base.efeito == r].set_index("camada").loc[fr.CAMADAS]
+        sig = d.p.values < 0.05
+        rot = f"{fr.RANKING[r]}. {_pt(r)}"
+        axs[0].plot(x, d["Δ"].values, "-", color=COR_RIVAL[r], lw=1.6, label=rot)
+        axs[0].scatter(x[sig], d["Δ"].values[sig], color=COR_RIVAL[r], s=18, zorder=3)
+        axs[1].plot(x, liquido[r].values, "-", color=COR_RIVAL[r], lw=1.6, label=rot)
+    if "nulo" in delta.columns:
+        axs[0].plot(x, delta["nulo"].values, "--", color="#111111", lw=1.6, label="nulo (+ teclado)")
+    for ax, tit in zip(axs, ("Δ = piso − CKA base × (base + classe)", "Δ líquido = Δ(rival) − Δ(nulo)")):
         ax.axhline(0, color="#999999", lw=1)
         ax.set_xticks(x, [c.replace("conv", "") for c in fr.CAMADAS], fontsize=7.5); ax.set_xlabel("camada")
         ax.yaxis.grid(True, color=GRADE); ax.set_axisbelow(True)
-        ax.legend(frameon=False, fontsize=7.5, loc="upper left")
-        ax.set_title("efeito de 'outros'" if mundo == "—" else f"efeito de cada rival, {fr.MUNDOS[mundo]}")
-    axs[0, 0].set_ylabel("Δ (piso − CKA completa × sem X)")
-    fig.suptitle(f"'{_pt(classe)}': quanto a representação muda ao tirar cada rival (marcador cheio = permutação "
-                 "p < 0,05)", fontsize=9, x=0.02, ha="left", y=1.03)
+        ax.set_title(tit)
+    axs[1].legend(frameon=False, fontsize=7, loc="center left", bbox_to_anchor=(1.01, 0.5), title="ranking")
+    fig.suptitle(f"'{_pt(classe)}': quanto a representação muda com cada rival (ponto = permutação p < 0,05)",
+                 fontsize=9, x=0.02, ha="left", y=1.03)
     _salvar(fig, f"efeito_rivais_{classe}")
-    marca = np.where(longa["critério conservador"], "*", np.where(longa.p < 0.05, "†", ""))
-    longa["Δ (marcado)"] = [f"{d:.2f}{m}" for d, m in zip(longa["Δ"], marca)]
-    resumo = longa.pivot_table(index="camada", columns=["mundo", "efeito"], values="Δ (marcado)",
-                               aggfunc="first").loc[fr.CAMADAS]
-    riv = longa[longa.efeito.isin(list(fr.RIVAIS))]
-    piv = riv.pivot_table(index="camada", columns=["mundo", "efeito"], values="Δ", aggfunc="first")
-    if "com" in piv.columns.get_level_values(0) and "sem" in piv.columns.get_level_values(0):
-        comuns = [e for e in fr.RIVAIS if ("com", e) in piv.columns and ("sem", e) in piv.columns]
-        interacao = pd.DataFrame({e: piv[("sem", e)] - piv[("com", e)] for e in comuns}).loc[fr.CAMADAS].round(3)
-    else:
-        interacao = pd.DataFrame()
+    # figura (b): dose–resposta nas camadas principais
+    fig, axs = plt.subplots(1, len(CAMADAS_PRINCIPAIS), figsize=(4.2 * len(CAMADAS_PRINCIPAIS), 3.2),
+                            squeeze=False)
+    for ax, (_, lin) in zip(axs[0], dose.iterrows()):
+        cam = lin["camada"]
+        for r in rivais:
+            ax.scatter(fr.RANKING[r], liquido.loc[cam, r], color=COR_RIVAL[r], s=40, zorder=3)
+            ax.annotate(_pt(r), (fr.RANKING[r], liquido.loc[cam, r]), fontsize=7, color=TINTA2,
+                        xytext=(3, 3), textcoords="offset points")
+        ax.axhline(0, color="#999999", lw=1)
+        ax.set_xticks(range(1, len(fr.RIVAIS) + 1)); ax.set_xlabel("ranking de semelhança (1 = mais parecido)")
+        ax.yaxis.grid(True, color=GRADE); ax.set_axisbelow(True)
+        ax.set_title(f"{cam}: ρ = {lin['ρ (ranking × efeito líquido)']:.2f}, p = {lin['p (permutação)']:.3f}")
+    axs[0, 0].set_ylabel("Δ líquido")
+    _salvar(fig, f"dose_resposta_cka_{classe}")
     _MEM[f"efeito_rivais_{classe}"] = longa
-    return {"longa": longa, "resumo": resumo, "interação": interacao}
+    return {"longa": longa, "resumo": resumo, "líquido": liquido.round(3), "dose_resposta": dose, "outros": outros}
 
 
 # ======================================================================================
-# 4.4 especificidade
+# 4.3 dependência de pistas
+# ======================================================================================
+PISTAS = {"cor": ["tons de cinza", "matiz +120°", "matiz +180°"],
+          "forma": ["blocos 8×8 embaralhados"],
+          "textura": ["desfoque (σ = 1,5)"]}
+
+
+def dependencia_pistas(classe="apple"):
+    """Quanto o acerto nas maçãs cai quando cada pista é tirada (PROTOCOLO.md, 4.3), por condição.
+
+    queda(pista) = acerto original − acerto com a pista removida (média das transformações da pista). O efeito
+    líquido do rival X é (queda em com_X − queda na base) − (queda no nulo − queda na base) = queda em com_X −
+    queda no nulo. Devolve {'queda': condição × pista (média ± dp), 'líquido': rival × pista,
+    'dose_resposta': Spearman do ranking com o efeito líquido de cada pista, 'outros': efeito de 'outros'}."""
+    if "transformacoes" not in _MEM or classe not in set(_MEM["transformacoes"].classe):
+        transformacoes((classe,))
+    df = _MEM["transformacoes"]
+    df = df[df.classe == classe]
+    orig = df[df["transformação"] == "original"].set_index(["cond", "semente"])["acerto"]
+    linhas = []
+    for (c, s), a0 in orig.items():
+        d = df[(df.cond == c) & (df.semente == s)].set_index("transformação")["acerto"]
+        lin = {"cond": c, "semente": s}
+        for pista, ts in PISTAS.items():
+            lin[pista] = a0 - d.loc[ts].mean()
+        linhas.append(lin)
+    q = pd.DataFrame(linhas)
+    _MEM["pistas"] = q
+    cs = [c for c in condicoes() if c in set(q.cond)]
+    media = q.groupby("cond")[list(PISTAS)].mean().reindex(cs)
+    liquido = pd.DataFrame({p: {r: media.loc[f"com_{r}", p] - media.loc["nulo", p] for r in _rivais_com(cs)}
+                            for p in PISTAS}) if "nulo" in media.index else pd.DataFrame()
+    dose = pd.DataFrame([_dose(liquido[p].to_dict(), f"queda de acerto sem {p}") for p in PISTAS]) \
+        if not liquido.empty else pd.DataFrame()
+    outros = pd.DataFrame({fr.RIVAL[c]: media.loc[c] - media.loc[fr.PAR_OUTROS[c]] for c in cs
+                           if fr.MUNDO[c] == "sem" and fr.PAR_OUTROS[c] in media.index}).T
+    # figura: queda por pista, rivais no eixo x pelo ranking; base e nulo como linhas de referência
+    fig, axs = plt.subplots(1, len(PISTAS), figsize=(4.2 * len(PISTAS), 3.3), sharey=True,
+                            gridspec_kw={"wspace": 0.06})
+    for ax, p in zip(axs, PISTAS):
+        for ref, ls in (("base", ":"), ("nulo", "--")):
+            if ref in media.index:
+                ax.axhline(media.loc[ref, p], color=COR[ref], ls=ls, lw=1.2, label=fr.TITULO[ref])
+        for c in cs:
+            if fr.TIPO[c] != "rival":
+                continue
+            v = q[q.cond == c][p].values
+            xr = fr.RANKING[fr.RIVAL[c]] + (0.18 if fr.MUNDO[c] == "sem" else 0)
+            ax.errorbar(xr, v.mean(), yerr=v.std(), fmt=MARCA[c], color=COR[c], mfc=_mfc(c), ms=6, lw=1,
+                        label=fr.TITULO[c] if p == list(PISTAS)[-1] else None)
+        ax.set_xticks(range(1, len(fr.RIVAIS) + 1), [f"{k}\n{_pt(r)}" for k, r in enumerate(fr.RIVAIS, 1)],
+                      fontsize=6.5)
+        ax.yaxis.grid(True, color=GRADE); ax.set_axisbelow(True)
+        rho = dose.set_index("medida").loc[f"queda de acerto sem {p}"] if not dose.empty else None
+        extra = f" (ρ = {rho.iloc[0]:.2f}, p = {rho.iloc[1]:.3f})" if rho is not None else ""
+        ax.set_title(f"sem {p}{extra}")
+    axs[0].set_ylabel("queda de acerto nas maçãs")
+    axs[-1].legend(frameon=False, fontsize=7, loc="center left", bbox_to_anchor=(1.01, 0.5))
+    fig.suptitle("Dependência de pistas: quanto o acerto cai ao tirar cada pista (média ± dp das sementes; "
+                 "marcador vazado = sem 'outros')", fontsize=9, x=0.02, ha="left", y=1.04)
+    _salvar(fig, "dependencia_pistas")
+    tab = q.groupby("cond", sort=False)[list(PISTAS)].agg(_ms).reindex(cs).rename(index=fr.TITULO)
+    return {"queda": tab, "líquido": liquido.round(3), "dose_resposta": dose, "outros": outros.round(3)}
+
+
+# ======================================================================================
+# 4.4 complexidade: dimensionalidade efetiva
+# ======================================================================================
+def _participation_ratio(A):
+    """(Σλ)² / Σλ² dos autovalores da covariância das ativações (N × D), via a matriz de Gram centrada."""
+    A = A.double()
+    A = A - A.mean(0, keepdim=True)
+    lam = torch.linalg.eigvalsh(A @ A.T).clamp(min=0)
+    return float(lam.sum() ** 2 / (lam ** 2).sum())
+
+
+def dimensionalidade(classe="apple"):
+    """Dimensionalidade efetiva (participation ratio) das ativações das imagens de teste da referência, por camada e
+    por rede (PROTOCOLO.md, 4.4). Uma representação mais detalhada deve ocupar mais dimensões.
+
+    O efeito líquido do rival X é PR(com_X) − PR(nulo). Devolve {'pr': condição × camada (média), 'líquido':
+    camada × rival, 'dose_resposta' (camadas principais), 'longa' (uma linha por rede × camada)}."""
+    chave = f"pr_{classe}"
+    if chave not in _MEM:
+        X = fr.imagens_teste(classe)
+        linhas = []
+        for c in condicoes():
+            for s in fr.sementes_validas(c):
+                A = fr.ativacoes(fr.carregar(c, s), X)
+                linhas += [{"cond": c, "semente": s, "camada": cam, "PR": _participation_ratio(A[cam])}
+                           for cam in fr.CAMADAS]
+        _MEM[chave] = pd.DataFrame(linhas)
+    longa = _MEM[chave]
+    cs = condicoes()
+    media = longa.groupby(["cond", "camada"])["PR"].mean().unstack().reindex(index=cs, columns=fr.CAMADAS)
+    rivais = _rivais_com(cs)
+    liquido = pd.DataFrame({r: media.loc[f"com_{r}"] - media.loc["nulo"] for r in rivais}) \
+        if "nulo" in media.index else pd.DataFrame()
+    dose = pd.DataFrame([dict(_dose(liquido.loc[cam].to_dict(), f"PR líquido, {cam}"), camada=cam)
+                         for cam in CAMADAS_PRINCIPAIS]) if not liquido.empty else pd.DataFrame()
+    x = np.arange(len(fr.CAMADAS))
+    fig, axs = plt.subplots(1, 2, figsize=(11, 3.4), gridspec_kw={"wspace": 0.2, "width_ratios": [1.6, 1]})
+    for c in cs:
+        axs[0].plot(x, media.loc[c].values, LINHA[c], color=COR[c], lw=1.4 if fr.TIPO[c] == "rival" else 2,
+                    label=fr.TITULO[c])
+    axs[0].set_xticks(x, [c.replace("conv", "") for c in fr.CAMADAS], fontsize=7.5); axs[0].set_xlabel("camada")
+    axs[0].set_ylabel("dimensionalidade efetiva (PR)")
+    axs[0].set_title(f"Dimensionalidade efetiva das ativações de '{_pt(classe)}'")
+    axs[0].yaxis.grid(True, color=GRADE); axs[0].set_axisbelow(True)
+    axs[0].legend(frameon=False, fontsize=6.5, ncol=2)
+    if not liquido.empty:
+        for cam, mk in zip(CAMADAS_PRINCIPAIS, ("o", "s")):
+            for r in rivais:
+                axs[1].scatter(fr.RANKING[r], liquido.loc[cam, r], color=COR_RIVAL[r], marker=mk, s=36, zorder=3)
+            lin = dose.set_index("camada").loc[cam]
+            axs[1].plot([], [], mk, color=TINTA2, label=f"{cam}: ρ = {lin.iloc[1]:.2f}, p = {lin.iloc[2]:.3f}")
+        axs[1].axhline(0, color="#999999", lw=1)
+        axs[1].set_xticks(range(1, len(fr.RIVAIS) + 1)); axs[1].set_xlabel("ranking (1 = mais parecido)")
+        axs[1].set_ylabel("PR(com rival) − PR(nulo)")
+        axs[1].legend(frameon=False, fontsize=7)
+        axs[1].yaxis.grid(True, color=GRADE); axs[1].set_axisbelow(True)
+        axs[1].set_title("Efeito líquido × ranking")
+    _salvar(fig, f"dimensionalidade_{classe}")
+    return {"pr": media.rename(index=fr.TITULO).round(1), "líquido": liquido.round(2), "dose_resposta": dose,
+            "longa": longa}
+
+
+# ======================================================================================
+# 4.5 especificidade
 # ======================================================================================
 def _ativ_media(model, X, camadas, lote=250):
     mods = model.camadas()
@@ -445,36 +623,46 @@ def _sonda(A, B):
 
 
 def sondas_neutras():
-    """Classes do CIFAR-100 que nunca entram em nenhum treino (nem como rival, nem em 'outros') e não são parecidas
-    com a maçã: fora do pool de 'outros', sem os rivais, as sondas parecidas e as outras excluídas por semelhança."""
+    """Classes do CIFAR-100 que nunca entram em nenhum treino (nem como rival, âncora ou em 'outros') e não são
+    parecidas com a maçã: fora do pool de 'outros' e de EXCLUIDAS_DE_OUTROS."""
     _, fora = fr.pool_outros()
-    return [c for c in fora if c not in fr.RIVAIS.values() and c not in fr.EXCLUIDAS_DE_OUTROS]
+    return [c for c in fora if c not in fr.EXCLUIDAS_DE_OUTROS]
+
+
+def _posicoes(cs):
+    """Posições no eixo x: base, nulo | rivais pelo ranking | extremos sem 'outros' (com espaços entre os grupos)."""
+    pos, k = {}, 0
+    for grupo in (["base", "nulo"], [c for c in cs if fr.TIPO[c] == "rival" and fr.MUNDO[c] == "com"],
+                  [c for c in cs if fr.MUNDO[c] == "sem"]):
+        g = [c for c in grupo if c in cs]
+        for c in g:
+            pos[c] = k; k += 1
+        if g:
+            k += 0.6
+    return pos
 
 
 def _barras(ax, df, col, cs):
-    """Barra = média; pontos = sementes. Mundo sem 'outros' com hachura e marcadores vazados; espaço entre mundos."""
-    pos = {}
-    k = 0
-    for mundo in fr.MUNDOS:
-        for c in [c for c in cs if fr.MUNDO[c] == mundo]:
-            pos[c] = k; k += 1
-        k += 0.6
+    """Barra = média; pontos = sementes. Sem 'outros' com hachura e marcadores vazados."""
+    pos = _posicoes(cs)
     for c in cs:
         v = df[df.cond == c][col].values
         ax.bar(pos[c], np.nanmean(v), color=COR[c], width=0.62, alpha=0.35,
                hatch="///" if fr.MUNDO[c] == "sem" else None, edgecolor=COR[c], linewidth=0)
         ax.scatter(np.full(len(v), pos[c]) + np.linspace(-0.15, 0.15, len(v)), v, facecolor=_mfc(c), edgecolor=COR[c],
-                   s=16, marker=MARCA[c], zorder=3, linewidth=0.8)
-    ax.set_xticks([pos[c] for c in cs], [fr.TITULO[c] for c in cs], rotation=45, ha="right", fontsize=7)
+                   s=14, marker=MARCA[c], zorder=3, linewidth=0.8)
+    ax.set_xticks([pos[c] for c in cs], [fr.TITULO[c] for c in cs], rotation=50, ha="right", fontsize=6.5)
     ax.yaxis.grid(True, color=GRADE); ax.set_axisbelow(True)
     return pos
 
 
 def especificidade(sonda_linear=False):
-    """Força (margem nas maçãs) e especificidade (PROTOCOLO.md, 4.4): a fração das sondas parecidas (flores
+    """Força (margem nas maçãs) e especificidade (PROTOCOLO.md, 4.5): a fração das sondas parecidas (flores
     vermelhas) e das neutras (nunca treinadas) classificada como maçã, com a linha de base de acaso 1/K.
 
-    sonda_linear=True acrescenta sondas lineares maçã × pera / pimentão em conv4_3 e fc1 (fora do núcleo; lento)."""
+    Devolve {'tabela': medidas por condição (média ± dp), 'dose_resposta': Spearman do ranking com o efeito
+    líquido (com_X − nulo) de cada medida}. sonda_linear=True acrescenta sondas lineares maçã × pera / pimentão
+    em conv4_3 e fc1 (fora do núcleo; lento)."""
     _, _, Xte, yte, nomes = fr.cifar()
     X = torch.tensor(Xte).permute(0, 3, 1, 2).float() / 255
     neutras = sondas_neutras()
@@ -496,7 +684,7 @@ def especificidade(sonda_linear=False):
                    "acaso (%)": 100 / len(m.classes),
                    "AUC maçã × neutras": roc_auc_score(np.r_[np.ones(m_apple.sum()), np.zeros(m_neu.sum())],
                                                        np.r_[margem[m_apple], margem[m_neu]])}
-            for sd in (*SONDAS_PARECIDAS, "mushroom"):
+            for sd in SONDAS_PARECIDAS:
                 lin[f"{_pt(sd)} → maçã (%)"] = 100 * (pred[yte == nomes.index(sd)] == ia).mean()
             if sonda_linear:
                 Xa = X[m_apple]
@@ -513,7 +701,7 @@ def especificidade(sonda_linear=False):
                ("parecidas → maçã (%)", "% das sondas parecidas (papoula,\nrosa, tulipa) classificadas como maçã"),
                ("neutras → maçã (%)", f"% das {len(neutras)} classes neutras\nclassificadas como maçã"),
                ("AUC maçã × neutras", "AUC: maçãs × classes neutras\n(pela margem)")]
-    fig, axs = plt.subplots(1, len(paineis), figsize=(3.6 * len(paineis), 3.4), gridspec_kw={"wspace": 0.4})
+    fig, axs = plt.subplots(1, len(paineis), figsize=(4.3 * len(paineis), 3.6), gridspec_kw={"wspace": 0.35})
     for ax, (col, tit) in zip(axs, paineis):
         pos = _barras(ax, df, col, cs)
         if col.endswith("(%)"):
@@ -522,16 +710,23 @@ def especificidade(sonda_linear=False):
         if "AUC" in col:
             ax.set_ylim(min(0.5, df[col].min() - 0.02), 1.0)
         ax.set_title(tit, fontsize=8.5)
-    fig.text(0.1, -0.32, "barra = média das sementes válidas; pontos = sementes; hachura e marcador vazado = sem 'outros'; "
-                         "pontilhado = acaso (1/K).", fontsize=7.5, color=TINTA2)
+    fig.text(0.1, -0.36, "barra = média das sementes válidas; pontos = sementes; cor dos rivais = ranking (escuro = mais "
+                         "parecido); hachura e marcador vazado = sem 'outros'; pontilhado = acaso (1/K).",
+             fontsize=7.5, color=TINTA2)
     _salvar(fig, "especificidade")
+    medidas = ["margem nas maçãs", "parecidas → maçã (%)", "neutras → maçã (%)", "AUC maçã × neutras"]
+    media = df.groupby("cond")[medidas].mean()
+    dose = pd.DataFrame([_dose({r: media.loc[f"com_{r}", col] - media.loc["nulo", col] for r in _rivais_com(cs)},
+                               col) for col in medidas]) if "nulo" in media.index else pd.DataFrame()
     cols = [c for c in df.columns if c not in ("cond", "semente")]
-    return df.groupby("cond", sort=False)[cols].agg(_ms).rename(index=fr.TITULO).T
+    tabela = df.groupby("cond", sort=False)[cols].agg(_ms).rename(index=fr.TITULO).T
+    return {"tabela": tabela, "dose_resposta": dose}
 
 
 # ======================================================================================
-# 7. FORA DO NÚCLEO (PROTOCOLO.md, seção 7): só depois de 4.1–4.4 nos três datasets
+# 7. FORA DO NÚCLEO (PROTOCOLO.md, seção 7): só depois de 4.1–4.5 nos três datasets
 # ======================================================================================
+# (as transformações abaixo também são usadas pela dependência de pistas, 4.3)
 
 
 # ======================================================================================
@@ -589,7 +784,8 @@ TRANSFORMACOES = {
 
 def transformacoes(classes=("apple",)):
     """% das imagens de teste ainda classificadas corretamente depois de cada transformação. Uma classe que não
-    está no treino de uma condição (por exemplo, a laranja em 'sem Rf') é pulada nessa condição."""
+    está no treino de uma condição (por exemplo, a pera fora de 'com_pear') é pulada nessa condição. A dependência de
+    pistas do núcleo (4.3, dependencia_pistas) é calculada a partir desta tabela."""
     linhas = []
     for classe in classes:
         X0 = fr.imagens_teste(classe)
@@ -756,16 +952,14 @@ def sinteticos(n_por=12):
     df = pd.concat(linhas, ignore_index=True)
     _MEM["sinteticos"] = df
     cs = condicoes()
-    ncol = (len(cs) + 1) // 2
-    fig, axs = plt.subplots(2, ncol, figsize=(2.6 * ncol, 5.8), gridspec_kw={"wspace": 0.08, "hspace": 0.45},
+    ncol = 4
+    nlin = -(-len(cs) // ncol)
+    fig, axs = plt.subplots(nlin, ncol, figsize=(2.6 * ncol, 2.9 * nlin), gridspec_kw={"wspace": 0.08, "hspace": 0.45},
                             squeeze=False)
     for ax in axs.ravel():
         ax.axis("off")
-    for c in cs:
-        linha = 0 if fr.MUNDO[c] == "com" else 1
-        coluna = [x for x in cs if fr.MUNDO[x] == fr.MUNDO[c]].index(c)
-        if coluna >= ncol:
-            continue
+    for k, c in enumerate(cs):
+        linha, coluna = divmod(k, ncol)
         ax = axs[linha, coluna]; ax.axis("on")
         M = df[df.cond == c].groupby(["forma", "cor"])["p(maçã)"].mean().unstack().loc[FORMAS, list(CORES_SINT)]
         ax.imshow(M.values, cmap="Reds", vmin=0, vmax=1)
@@ -785,21 +979,28 @@ def sinteticos(n_por=12):
 
 
 def efeitos_sinteticos():
-    """Efeito de cada fator em p(maçã): diferença entre níveis, média ± dp entre sementes."""
+    """Efeito de cada fator em p(maçã): diferença entre níveis, média ± dp entre sementes (tabela 'efeitos'), e o
+    efeito líquido de cada rival, (contraste em com_X) − (contraste no nulo), com médias das sementes ('líquido')."""
     df = _MEM["sinteticos"]
     contrastes = [("cor", "vermelho", "verde"), ("cor", "vermelho", "laranja"), ("forma", "redonda", "pera"),
                   ("forma", "redonda", "quadrada"), ("textura", "lisa com brilho", "porosa"),
                   ("cabinho", "com cabinho", "sem cabinho")]
-    linhas = []
+    linhas, medias = [], {}
     for c in condicoes():
         d = df[df.cond == c]
         lin = {"condição": fr.TITULO[c]}
+        medias[c] = {}
         for f, a, b in contrastes:
             v = [d[(d.semente == s) & (d[f] == a)]["p(maçã)"].mean() - d[(d.semente == s) & (d[f] == b)]["p(maçã)"].mean()
                  for s in sorted(d.semente.unique())]
             lin[f"{a} − {b}"] = _ms(v)
+            medias[c][f"{a} − {b}"] = np.mean(v)
         linhas.append(lin)
-    return pd.DataFrame(linhas).set_index("condição").T
+    efeitos = pd.DataFrame(linhas).set_index("condição").T
+    liquido = pd.DataFrame({f"{fr.RANKING[r]}. {_pt(r)}": {k: medias[f"com_{r}"][k] - medias["nulo"][k]
+                                                            for k in medias["nulo"]}
+                            for r in _rivais_com(list(medias))}).round(3) if "nulo" in medias else pd.DataFrame()
+    return {"efeitos": efeitos, "líquido": liquido}
 
 
 def vencedoras_sinteticos(combos=None):
@@ -867,7 +1068,7 @@ def _vis_classes(m, semente=0):
 def visualizar_classes(sementes=(0, 1)):
     """Imagem que maximiza o logit de cada classe, para cada condição e semente."""
     cs = condicoes()
-    colunas = [fr.REFERENCIA, *fr.RIVAIS.values(), "outros"]
+    colunas = [fr.REFERENCIA, fr.ANCORA, "rival", fr.ANCORA_NULO, "outros"]   # 'rival' = o rival de cada condição
     linhas = [(c, s) for c in cs for s in sementes]
     fig, axs = plt.subplots(len(linhas), len(colunas), figsize=(1.45 * len(colunas) + 1.2, 1.35 * len(linhas)), squeeze=False)
     for i, (c, s) in enumerate(linhas):
@@ -875,6 +1076,10 @@ def visualizar_classes(sementes=(0, 1)):
         V = _vis_classes(m)
         for j, col in enumerate(colunas):
             ax = axs[i, j]; ax.set_xticks([]); ax.set_yticks([])
+            if col == "rival":
+                col = fr.RIVAL[c]
+                if col:
+                    ax.set_xlabel(_pt(col), fontsize=7)
             if col not in m.classes:
                 ax.axis("off"); continue
             ax.imshow(V[m.classes.index(col)].permute(1, 2, 0).numpy())
@@ -925,9 +1130,9 @@ def cor_das_visualizacoes(classes=("apple",)):
     return df.groupby(["classe", "cond"], sort=False)[faixas].agg(_ms).rename(index=fr.TITULO, level=1)
 
 
-def canais_da_maca(conds=("completa", "sem_Rc", "sem_Rp", "sem_Rd"), semente=0, camada="conv5_3", n=5, k=5):
+def canais_da_maca(conds=("base", "com_pear", "com_sweet_pepper", "com_cloud"), semente=0, camada="conv5_3", n=5, k=5):
     """Os canais mais seletivos para maçã (entre as imagens de teste das sondas) e a imagem gerada para cada um."""
-    sondas = [fr.REFERENCIA, *fr.RIVAIS.values(), "mushroom", "outros"]
+    sondas = [fr.REFERENCIA, fr.ANCORA, *fr.RIVAIS, "outros"]
     X = torch.cat([fr.imagens_teste(s) for s in sondas])
     lbl = np.concatenate([[s] * 100 for s in sondas])
     fig, axs = plt.subplots(len(conds) * n, k + 2, figsize=(1.05 * (k + 2) + 1.4, 1.05 * len(conds) * n),
@@ -1003,11 +1208,11 @@ def tipicidade():
     media = {c: Mg[conds == c].mean(0) for c in cs}
     attr = []
     for c in cs:
-        ref = fr.CONTROLE[fr.MUNDO[c]]                               # sempre contra a completa do mesmo mundo
-        if fr.REMOVIDO[c] is None or ref not in cs:
+        ref = "base" if fr.MUNDO[c] == "com" else fr.PAR_OUTROS[c]   # rival: vs. base; sem 'outros': vs. com_X
+        if fr.TIPO[c] == "base" or ref not in cs:
             continue
         delta = media[c] - media[ref]
-        attr.append({"condição (vs. completa do mesmo mundo)": fr.TITULO[c],
+        attr.append({"condição (vs. referência)": f"{fr.TITULO[c]} (vs. {fr.TITULO[ref]})",
                      "ρ(Δmargem, verde − vermelho)": round(spearmanr(delta, verde)[0], 2),
                      "ρ(Δmargem, brilho)": round(spearmanr(delta, brilho)[0], 2),
                      "ρ(Δmargem, fundo claro)": round(spearmanr(delta, fundo_claro)[0], 2)})
@@ -1022,13 +1227,13 @@ def tipicidade():
     ax.set_title(f"Concordância sobre quais maçãs são típicas\n(Spearman das margens entre os {len(modelos)} modelos)")
     _salvar(fig, "tipicidade")
     _MEM["tipicidade"] = (Mg, conds, verde)
-    return tab, pd.DataFrame(attr).set_index("condição (vs. completa do mesmo mundo)")
+    return tab, pd.DataFrame(attr).set_index("condição (vs. referência)")
 
 
-def macas_que_mudam(cond="sem_Rp", ref=None, n=8):
-    """As maçãs que mais perdem e mais ganham confiança em `cond` em relação a `ref` (padrão: a completa do mesmo
-    mundo, como pede o protocolo)."""
-    ref = ref or fr.CONTROLE[fr.MUNDO[cond]]
+def macas_que_mudam(cond="com_pear", ref=None, n=8):
+    """As maçãs que mais perdem e mais ganham confiança em `cond` em relação a `ref` (padrão: a base; para uma
+    condição sem 'outros', a mesma condição com 'outros'), como pede o protocolo."""
+    ref = ref or ("base" if fr.MUNDO[cond] == "com" else fr.PAR_OUTROS[cond])
     Mg, conds, _ = _MEM["tipicidade"]
     X = fr.imagens_teste("apple")
     delta = Mg[conds == cond].mean(0) - Mg[conds == ref].mean(0)

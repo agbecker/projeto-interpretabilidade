@@ -1,20 +1,23 @@
 """Modelos experimentais no CIFAR-100 · a representação de 'apple' depende das classes treinadas junto?
 
 Segue o PROTOCOLO.md da raiz do repositório. Usa o common.py (VGG16-BN para 32 × 32, nomes das camadas) e os
-hiperparâmetros do base.ipynb (SGD com Nesterov, lr 0,05, OneCycle, 200 épocas, lote 128, dropout 0,5, recorte com
-margem 4 + espelhamento, AMP). O notebook treino_cifar100.ipynb treina as redes e exporta os pesos para models/.
+hiperparâmetros do base.ipynb (SGD com Nesterov, lr 0,05, OneCycle, lote 128, dropout 0,5, recorte com margem 4 +
+espelhamento, AMP). O notebook treino_cifar100.ipynb treina as redes e exporta os pesos para models/.
 
-Desenho (PROTOCOLO.md, seção 1)
-- Referência: apple. Rivais escolhidos por papel: Rc = sweet_pepper (cor), Rf = orange (forma),
-  Rp = pear (próximo) e Rd = cloud (distante).
-- Condições: a 'completa' (apple + os 4 rivais) e uma remoção por rival ('sem_Rc', ...), cada uma com e sem
-  'outros' (sufixo '_sem_outros'): 10 condições. O efeito do rival X é sempre completa × sem X, no mesmo mundo.
-- 'outros' = "nem A nem B": imagens de 40 classes sorteadas do CIFAR-100 (sempre as mesmas imagens).
+Desenho por adição (PROTOCOLO.md, seção 1)
+- base = apple + bus (âncora neutra) + outros; nulo = base + keyboard (efeito de "mais uma classe").
+- 8 rivais, em ranking de semelhança definido a priori (RIVAIS, do mais ao menos parecido); cada um é somado
+  sozinho à base ('com_<rival>'). O efeito de X é base × com_X, descontado o do nulo.
+- Fator 'outros' só nos extremos do ranking: 'com_<rival>_sem_outros' = apple + bus + rival.
+- 'outros' = "nem A nem B": imagens de 40 classes sorteadas do CIFAR-100 (sempre as mesmas imagens), sem a
+  referência, as âncoras, os rivais e as sondas.
+- Mesmo número de passos de otimização em todas as condições (PASSOS): as tarefas de 3 classes treinam por mais
+  épocas (epocas_da).
 - 5 sementes por condição; a divisão treino/validação é fixa (a semente muda inicialização, ordem dos lotes
   e augmentation).
 - As análises usam o checkpoint da última época; redes com acurácia da apple abaixo de LIMIAR_EXCLUSAO ficam
   registradas, mas fora das análises (sementes_validas).
-- As condições do desenho anterior (laranja fixa + vizinho trocado) estão em runs/legado/.
+- As redes dos desenhos anteriores (laranja fixa + vizinho trocado) estão em runs/legado/.
 """
 import json
 import os
@@ -41,48 +44,59 @@ RUNS = Path(os.environ.get("CIFAR_RUNS", AQUI / "runs"))           # pesos, hist
 MODELS = Path(os.environ.get("MODELS_DIR", REPO / "models"))       # pesos exportados (lidos pelo CRAFT e pelo CKA)
 USUARIO = "gabriel"
 DEV = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-EPOCAS = 200
+EPOCAS = 200                                         # épocas da tarefa de 4 classes (define PASSOS)
+LOTE = 128
 SEMENTES = [0, 1, 2, 3, 4]
 REFERENCIA = "apple"
 
 LIMIAR_EXCLUSAO = 0.7                                # acurácia mínima da apple (última época) para entrar nas análises
 
-# rivais por papel (PROTOCOLO.md, seção 1), na ordem em que entram nas tarefas
-RIVAIS = {"Rc": "sweet_pepper", "Rf": "orange", "Rp": "pear", "Rd": "cloud"}
-PAPEL = {"Rc": "rival de cor", "Rf": "rival de forma", "Rp": "rival próximo", "Rd": "rival distante"}
-NOME_PT = {"apple": "maçã", "orange": "laranja", "pear": "pera", "sweet_pepper": "pimentão", "cloud": "nuvem",
-           "mushroom": "cogumelo", "poppy": "papoula", "rose": "rosa", "tulip": "tulipa", "outros": "outros"}
+# desenho por adição (PROTOCOLO.md, seção 1.3)
+ANCORA = "bus"                                       # âncora neutra: está na base, só para a tarefa não ser binária
+ANCORA_NULO = "keyboard"                             # segunda âncora: o controle nulo ("mais uma classe")
+RIVAIS = ["pear", "sweet_pepper", "orange", "mushroom", "bowl", "lobster", "clock", "cloud"]   # ranking a priori
+RANKING = {r: k + 1 for k, r in enumerate(RIVAIS)}  # 1 = mais parecido com a maçã
+EXTREMOS = [RIVAIS[0], RIVAIS[-1]]                   # treinados também sem 'outros' (PROTOCOLO.md, 1.4)
+NOME_PT = {"apple": "maçã", "bus": "ônibus", "keyboard": "teclado", "pear": "pera", "sweet_pepper": "pimentão",
+           "orange": "laranja", "mushroom": "cogumelo", "bowl": "tigela", "lobster": "lagosta", "clock": "relógio",
+           "cloud": "nuvem", "poppy": "papoula", "rose": "rosa", "tulip": "tulipa", "outros": "outros"}
 MUNDOS = {"com": "com 'outros'", "sem": "sem 'outros'"}
 
 
 def _montar_condicoes():
-    """completa + uma remoção por rival, com e sem 'outros' (10 condições)."""
-    cond, mundo, removido = {}, {}, {}
-    for m in MUNDOS:
-        suf = "" if m == "com" else "_sem_outros"
-        extra = ["outros"] if m == "com" else []
-        for papel in [None, *RIVAIS]:
-            nome = ("completa" if papel is None else f"sem_{papel}") + suf
-            cond[nome] = [REFERENCIA] + [c for p, c in RIVAIS.items() if p != papel] + extra
-            mundo[nome], removido[nome] = m, papel
-    return cond, mundo, removido
+    """base, nulo, base + cada rival e os extremos sem 'outros' (12 condições)."""
+    cond, tipo, rival, mundo = {}, {}, {}, {}
+
+    def nova(nome, classes, t, r, m):
+        cond[nome], tipo[nome], rival[nome], mundo[nome] = classes, t, r, m
+
+    nova("base", [REFERENCIA, ANCORA, "outros"], "base", None, "com")
+    nova("nulo", [REFERENCIA, ANCORA, ANCORA_NULO, "outros"], "nulo", None, "com")
+    for r in RIVAIS:
+        nova(f"com_{r}", [REFERENCIA, ANCORA, r, "outros"], "rival", r, "com")
+    for r in EXTREMOS:
+        nova(f"com_{r}_sem_outros", [REFERENCIA, ANCORA, r], "rival", r, "sem")
+    return cond, tipo, rival, mundo
 
 
-CONDICOES, MUNDO, REMOVIDO = _montar_condicoes()
-CONTROLE = {"com": "completa", "sem": "completa_sem_outros"}       # controle de cada mundo
+CONDICOES, TIPO, RIVAL, MUNDO = _montar_condicoes()
+# cada condição sem 'outros' e a sua versão com 'outros' (efeito de 'outros' dado o rival)
+PAR_OUTROS = {c: f"com_{RIVAL[c]}" for c in CONDICOES if MUNDO[c] == "sem"}
 
 
-def condicao(papel, mundo):
-    """Nome da condição sem o rival `papel` (None = completa) no `mundo` ('com' ou 'sem'), ou None se não existir."""
-    return next((c for c in CONDICOES if MUNDO[c] == mundo and REMOVIDO[c] == papel), None)
+def _titulo(c):
+    if TIPO[c] == "base":
+        return "base"
+    if TIPO[c] == "nulo":
+        return f"nulo (+ {NOME_PT[ANCORA_NULO]})"
+    t = f"+ {NOME_PT[RIVAL[c]]} ({RANKING[RIVAL[c]]})"
+    return t + (", sem 'outros'" if MUNDO[c] == "sem" else "")
 
 
-TITULO = {c: ("completa" if REMOVIDO[c] is None else f"sem {REMOVIDO[c]} ({NOME_PT[RIVAIS[REMOVIDO[c]]]})")
-             + ("" if MUNDO[c] == "com" else ", sem 'outros'") for c in CONDICOES}
+TITULO = {c: _titulo(c) for c in CONDICOES}
 DESCRICAO = {c: " · ".join(NOME_PT[k] for k in cl) for c, cl in CONDICOES.items()}
-# classes que nunca entram em 'outros' (frutas/legumes, o vizinho distante e flores vermelhas parecidas com maçã)
-EXCLUIDAS_DE_OUTROS = ["apple", "orange", "pear", "sweet_pepper", "mushroom", "cloud",
-                       "poppy", "rose", "tulip", "orchid", "sunflower"]
+# classes que nunca entram em 'outros': referência, âncoras, rivais, sondas (flores vermelhas) e outras frutas
+EXCLUIDAS_DE_OUTROS = [REFERENCIA, ANCORA, ANCORA_NULO, *RIVAIS, "poppy", "rose", "tulip", "orchid", "sunflower"]
 N_POOL = 40
 
 MEAN = torch.tensor(CIFAR100_MEAN).view(1, 3, 1, 1)
@@ -109,7 +123,8 @@ def pool_outros():
     *_, nomes = cifar()
     eleg = [c for c in nomes if c not in EXCLUIDAS_DE_OUTROS]
     pool = sorted(np.random.default_rng(2026).choice(eleg, N_POOL, replace=False).tolist())
-    fora = [c for c in nomes if c not in pool and c not in ("apple", "orange")]
+    treinadas = {REFERENCIA, ANCORA, ANCORA_NULO, *RIVAIS}
+    fora = [c for c in nomes if c not in pool and c not in treinadas]
     return pool, fora
 
 
@@ -189,11 +204,26 @@ def _avaliar(model, X, y, mean, std, K):
     return (acertos / total.clamp(min=1)).tolist(), float(acertos.sum() / total.sum())
 
 
+def _lotes_por_epoca(n_classes):
+    """Lotes por época: 500 imagens de treino por classe (incluindo 'outros'), 10% para validação."""
+    return -(-n_classes * 450 // LOTE)
+
+
+PASSOS = EPOCAS * _lotes_por_epoca(4)                # passos de otimização de toda rede (3000)
+
+
+def epocas_da(cond):
+    """Épocas para a condição treinar PASSOS passos (200 para 4 classes, ~273 para 3)."""
+    return round(PASSOS / _lotes_por_epoca(len(CONDICOES[cond])))
+
+
 def run_dir(cond, semente):
     return RUNS / cond / f"semente{semente}"
 
 
-def treinar(cond, semente, epocas=EPOCAS, refazer=False, verbose=True):
+def treinar(cond, semente, epocas=None, refazer=False, verbose=True, log_cada=25):
+    """Treina uma rede da condição. epocas=None usa epocas_da(cond), para todas terem o mesmo número de passos."""
+    epocas = epocas or epocas_da(cond)
     rd = run_dir(cond, semente)
     if (rd / "model_final.pt").is_file() and not refazer:
         return rd
@@ -215,7 +245,7 @@ def treinar(cond, semente, epocas=EPOCAS, refazer=False, verbose=True):
     rd.mkdir(parents=True, exist_ok=True)
     cfg = dict(condicao=cond, classes=classes, seed=semente, epochs=epocas, lr=0.05, momentum=0.9,
                weight_decay=5e-4, batch_size=128, dropout=0.5, augment=True, val_frac=0.1, model_variant="cifar",
-               img_size=32, pool_outros=pool_outros()[0])
+               img_size=32, passos=epocas * -(-len(Xtr) // LOTE), pool_outros=pool_outros()[0])
     hist = {"train_loss": [], "train_acc": [], "val_acc": []}
     melhor, t0 = -1.0, time.time()
     N = len(Xtr)
@@ -223,8 +253,8 @@ def treinar(cond, semente, epocas=EPOCAS, refazer=False, verbose=True):
         model.train()
         perm = torch.randperm(N, device=DEV, generator=g)
         soma, acertos = 0.0, 0
-        for i in range(0, N, 128):
-            idx = perm[i:i + 128]
+        for i in range(0, N, LOTE):
+            idx = perm[i:i + LOTE]
             x = (_aumentar(Xtr[idx], g) - mean) / std
             y = ytr[idx]
             with torch.autocast(device_type=DEV.type, dtype=torch.float16, enabled=usa_amp):
@@ -243,7 +273,7 @@ def treinar(cond, semente, epocas=EPOCAS, refazer=False, verbose=True):
             melhor = va_acc
             torch.save({"model_state": model.state_dict(), "cfg": cfg, "class_names": classes, "epoch": ep,
                         "val_acc": va_acc}, rd / "model.pt")
-        if verbose and (ep == 1 or ep % 50 == 0):
+        if verbose and (ep == 1 or ep % log_cada == 0 or ep == epocas):
             print(f"  {cond}/s{semente} ep {ep:>3} | treino {soma / N:.3f}/{acertos / N:.3f} | val {va_acc:.3f} | "
                   f"{time.time() - t0:.0f}s", flush=True)
     torch.save({"model_state": model.state_dict(), "cfg": cfg, "class_names": classes, "epoch": epocas,
@@ -264,11 +294,29 @@ def treinar(cond, semente, epocas=EPOCAS, refazer=False, verbose=True):
     return rd
 
 
-def treinar_todos(condicoes=None, sementes=None, refazer=False):
-    """Treina todas as combinações condição × semente (pula as que já têm model_final.pt)."""
-    for cond in condicoes or CONDICOES:
-        for s in sementes or SEMENTES:
-            treinar(cond, s, refazer=refazer)
+def treinar_todos(condicoes=None, sementes=None, refazer=False, log_cada=25):
+    """Treina todas as combinações condição × semente (pula as que já têm model_final.pt), mostrando o progresso:
+    qual rede, com quais classes, a acurácia de teste por classe ao final e o tempo restante estimado."""
+    fila = [(c, s) for c in (condicoes or CONDICOES) for s in (sementes or SEMENTES)]
+    faltam = [(c, s) for c, s in fila if refazer or not (run_dir(c, s) / "model_final.pt").is_file()]
+    print(f"dispositivo: {DEV} | runs em: {RUNS}")
+    print(f"{len(fila) - len(faltam)} de {len(fila)} redes já treinadas; faltam {len(faltam)}", flush=True)
+    tempos = []
+    for i, (c, s) in enumerate(faltam, 1):
+        print("=" * 100)
+        print(f"[{i}/{len(faltam)}] {c} ({TITULO[c]}) · semente {s} · {epocas_da(c)} épocas · "
+              f"classes: {' · '.join(CONDICOES[c])}", flush=True)
+        t = time.time()
+        treinar(c, s, refazer=refazer, log_cada=log_cada)
+        tempos.append(time.time() - t)
+        m = json.loads((run_dir(c, s) / "test_metrics.json").read_text(encoding="utf-8"))["final"]
+        aviso = "  ⚠ abaixo do limiar de exclusão" if m["per_class"][REFERENCIA] < LIMIAR_EXCLUSAO else ""
+        resta = (len(faltam) - i) * sum(tempos) / len(tempos)
+        print("    teste " + " · ".join(f"{k} {v:.2f}" for k, v in m["per_class"].items()) + aviso)
+        print(f"    {tempos[-1] / 60:.1f} min nesta rede · ~{resta / 60:.0f} min para as {len(faltam) - i} restantes",
+              flush=True)
+    if faltam:
+        print("\nredes excluídas pelo limiar:", excluidas() or "nenhuma")
 
 
 def nome_models(cond, semente, usuario=USUARIO):

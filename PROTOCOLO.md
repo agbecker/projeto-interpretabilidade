@@ -2,6 +2,8 @@
 
 **Pergunta:** de que maneira as representações internas de uma classe de referência variam em relação às demais classes das quais ela precisa ser diferenciada?
 
+**Hipótese:** a representação da referência é mais simples, apoiada em atalhos, quando ela é diferenciada de classes muito distintas, e mais detalhada quando é diferenciada de classes muito similares.
+
 **Escopo:** este protocolo vale para os três datasets: sintético, CIFAR-100 e Fruits-360. Uma análise só entra no relatório principal se for feita nos três. Análises específicas de um dataset ficam na [seção 7](#7-fora-do-núcleo).
 
 Os itens marcados com **[decidir]** ainda dependem de decisão do grupo. Eles estão reunidos no [fim do documento](#decisões-pendentes).
@@ -10,71 +12,131 @@ Os itens marcados com **[decidir]** ainda dependem de decisão do grupo. Eles es
 
 ## 1. Desenho das condições
 
-Os rivais são escolhidos **por papel**, não por nome. Assim, o mesmo desenho se aplica aos três datasets.
+### 1.1 Lógica: adição de um rival por vez
 
-| papel | sintético | CIFAR-100 | Fruits-360 |
+Só a **referência** (a maçã) é fixa entre as classes estudadas. Cada condição acrescenta **um único rival** a uma **base** comum, e o efeito desse rival é a diferença entre a base e a base com ele.
+
+| condição | classes | K | papel |
 |---|---|---|---|
-| **referência (R)** | círculo vermelho | apple | maçã |
-| **rival de cor (Rc)**: mesma cor, forma diferente | quadrado vermelho | sweet_pepper | tomate |
-| **rival de forma (Rf)**: mesma forma, cor diferente | círculo azul | orange | laranja |
-| **rival próximo (Rp)**: parecido em vários atributos ao mesmo tempo | oval vermelho **[decidir]** | pear | pera |
-| **rival distante (Rd)**: pouco em comum | triângulo verde | cloud | couve-flor |
+| **base** | referência · âncora · outros | 3 | controle de todos os efeitos |
+| **nulo** | referência · âncora · **segunda âncora** · outros | 4 | efeito de "mais uma classe", sem semelhança |
+| **base + X** (uma por rival) | referência · âncora · **X** · outros | 4 | efeito do rival X |
 
-**Por que há um rival próximo.** Rc, Rf e Rd compartilham no máximo um atributo com a referência. Contra cada um deles, ainda existe um atalho de um único atributo: forma contra Rc, cor contra Rf, qualquer pista contra Rd. Esses três rivais respondem **qual atributo** a rede usa.
+- **Âncora neutra:** uma classe fixa, sem cor, forma, textura, categoria ou contexto em comum com a referência. Ela existe só para a base não ser binária. O efeito dela não é medido, e isso vai para o texto como limitação.
+- **Controle nulo:** acrescentar qualquer classe muda o número de classes, a fração de imagens da referência no treino e o número de passos de otimização. O nulo acrescenta uma **segunda âncora neutra** e mede esse efeito sozinho. O efeito de um rival é sempre lido **descontado do nulo**.
+- **"Outros":** a classe "nem A nem B" está em todas as condições do núcleo. Assim, a referência é sempre aprendida contra o resto do mundo, e não só pela negação das classes do treino. O efeito de "outros" é um fator secundário (seção 1.4).
 
-O rival próximo responde **quanta semelhança** a rede consegue resolver, que é a afirmação central da hipótese: contra classes muito similares, a representação fica mais detalhada. A pera é o vizinho mais próximo da maçã:
-- é da mesma categoria (pomácea, com cabo, casca lisa e brilho parecido);
-- tem cores que se sobrepõem às da maçã (verde, amarela, avermelhada);
-- tem uma forma que difere só no detalhe do "pescoço".
+> **Por que adição e não remoção.** Na remoção (tirar um rival de uma condição com todos), o efeito de X é condicional aos demais. Se dois rivais exigem o mesmo atributo, por exemplo dois rivais vermelhos, cada um esconde o efeito do outro. Na adição, cada rival entra sozinho, então os efeitos não se mascaram e podem ser comparados diretamente. As tarefas também ficam menores (3 e 4 classes), o que deixa o piso de ruído entre sementes mais alto e o teste mais sensível. A contrapartida é que cada efeito é medido num **contexto mínimo**: ele não diz se o rival ainda importa quando há outros rivais presentes.
 
-Contra ela, nenhum atributo sozinho basta. No sintético, o equivalente é uma forma da mesma cor que difere da referência só num detalhe de contorno, como um oval ou um círculo com entalhe **[decidir]**.
+> **Por que vários rivais, e não um por papel.** Com uma única classe por tipo de semelhança, o papel fica confundido com a classe: um efeito grande do pimentão pode vir do pimentão, e não de "ser um rival de cor". Com vários rivais, ordenados por semelhança, a hipótese vira uma **relação dose–resposta**: o efeito deve crescer com a semelhança.
 
-**Custo e limitação.** O rival próximo mistura cor, forma e textura. Um Δ(Rp) grande mostra que a semelhança importa, mas não diz qual atributo pesou. Essa interpretação fica a cargo do CRAFT (4.3) e das sondas (4.4).
+### 1.2 Semelhança definida a priori
 
-**O que se mede: o efeito de um rival, não o efeito de uma troca.** O efeito do rival X é a mudança na representação da referência causada **pela presença de X**, com todas as outras classes iguais. Para isso, cada condição experimental tira **um** rival de uma condição de controle (a completa) e não põe nenhum outro no lugar. A única diferença entre as duas é X.
+A semelhança de cada rival com a referência **não é medida**. Ela é um **ranking definido a priori**, registrado neste documento antes do treino e não alterado depois. Na análise, ele entra como uma variável ordinal (seção 5).
 
-Uma **troca** compara duas condições em que um rival sai e outro entra ao mesmo tempo. Por exemplo, "sem Rc" contém Rf e "sem Rf" contém Rc. Nesse caso, o efeito de X fica misturado com o de Y, e não há como separá-los. Por isso, trocas não são usadas para medir efeitos.
+**Limitação:** se a previsão falhar, não dá para separar "a hipótese está errada" de "o ranking estava errado". Isso deve ser discutido.
 
-**Condições:** uma condição de controle (a completa) e uma condição de remoção para cada rival. Cada uma é treinada **com e sem "outros"**. Isso dá 10 condições × 5 sementes = **50 redes por dataset**.
+### 1.3 Classes por dataset
 
-| condição | classes | papel na análise | sem "outros" | com "outros" |
-|---|---|---|---|---|
-| completa | R + Rc + Rf + Rp + Rd | controle de todos os efeitos | ✓ | ✓ |
-| sem Rc | R + Rf + Rp + Rd | efeito de Rc = completa × sem Rc | ✓ | ✓ |
-| sem Rf | R + Rc + Rp + Rd | efeito de Rf = completa × sem Rf | ✓ | ✓ |
-| sem Rp | R + Rc + Rf + Rd | efeito de Rp = completa × sem Rp | ✓ | ✓ |
-| sem Rd | R + Rc + Rf + Rp | efeito de Rd = completa × sem Rd | ✓ | ✓ |
+#### CIFAR-100 (definido)
 
-**Regras:**
-- **O efeito de X** é sempre "completa" contra "sem X", dentro do mesmo mundo (com ou sem "outros"). As duas condições diferem só pela presença de X.
-- **Comparar rivais** significa comparar os seus efeitos, Δ(X) contra Δ(Y), em que cada efeito foi medido contra o mesmo controle.
-  - Nunca comparar diretamente duas condições de remoção ("sem X" contra "sem Y"): isso é uma troca.
-- **Interpretação:** cada efeito é **condicional aos demais rivais**. Ele mede o que X acrescenta quando os outros já estão presentes. Se X e Y exigirem os mesmos atributos (por exemplo, Rc e Rp, ambos vermelhos no sintético), o efeito de cada um pode ser menor do que seria sozinho, porque o outro já cobre parte do trabalho. Isso faz parte do resultado e deve ser discutido.
-- Nenhuma tarefa é binária: o mínimo são 4 classes.
-- O efeito de "outros" é tratado como **resultado**, não como premissa. Ele é medido da mesma forma: "completa com outros" contra "completa sem outros".
+| papel | classe |
+|---|---|
+| referência | `apple` |
+| âncora | `bus` |
+| segunda âncora (nulo) | `keyboard` |
+| sondas parecidas (nunca treinadas) | `poppy`, `rose`, `tulip` |
+
+| ranking | rival | o que compartilha com a maçã |
+|---|---|---|
+| 1 | `pear` | categoria, forma, cor parcial, textura |
+| 2 | `sweet_pepper` | cor vermelha, brilho, alimento |
+| 3 | `orange` | forma redonda, fruta |
+| 4 | `mushroom` | forma arredondada, alimento |
+| 5 | `bowl` | forma redonda, contexto de mesa |
+| 6 | `lobster` | cor vermelha |
+| 7 | `clock` | contorno redondo |
+| 8 | `cloud` | nada |
+
+São 10 condições: base, nulo e 8 rivais.
+
+#### Fruits-360 **[decidir]**
+
+Proposta, com classes do dataset:
+
+| papel | classe |
+|---|---|
+| referência | maçã (as 8 variedades) |
+| âncora | **[decidir]**, por exemplo *Walnut* (noz) |
+| segunda âncora (nulo) | **[decidir]**, por exemplo *Pineapple* (abacaxi) |
+| sondas parecidas | cereja, romã |
+
+| ranking | rival (proposta) | o que compartilha com a maçã |
+|---|---|---|
+| 1 | pera | categoria, forma, cor parcial, textura |
+| 2 | tomate | cor vermelha, forma redonda, brilho |
+| 3 | pimentão vermelho | cor vermelha, brilho |
+| 4 | laranja | forma redonda, fruta |
+| 5 | morango | cor vermelha, fruta |
+| 6 | batata vermelha | cor e forma parciais |
+| 7 | couve-flor | forma arredondada |
+| 8 | **[decidir]**: uma classe sem nada em comum | nada |
+
+#### Sintético **[decidir]**
+
+O sintético é o único dataset em que cor e forma variam de forma **independente e controlada**. Por isso, nele os rivais formam uma **grade de dois eixos**, em vez de um ranking:
+
+- **referência:** círculo vermelho;
+- **eixo de cor:** diferença de matiz em relação à referência de 0°, 30°, 90° e 180°;
+- **eixo de forma:** círculo, elipse e quadrado;
+- **rivais:** as 11 combinações da grade, excluindo a própria referência (0°, círculo);
+- **âncora e segunda âncora:** formas fora do eixo de forma e sem cor (cinza), por exemplo uma cruz e um triângulo **[decidir]**;
+- **"outros":** formas e cores fora dos dois eixos **[decidir]**.
+
+São 13 condições: base, nulo e 11 rivais.
+
+### 1.4 Fator secundário: "outros"
+
+O efeito de "outros" é medido **só nos dois extremos do ranking** (o rival 1 e o último), para não dobrar o número de redes:
+
+| condição | classes | K |
+|---|---|---|
+| rival 1 sem "outros" | referência · âncora · rival 1 | 3 |
+| último rival sem "outros" | referência · âncora · último rival | 3 |
+
+- **Efeito de "outros" dado X:** "base + X" contra "base + X sem outros".
+- **O que testa:** se a ausência de "outros" favorece atalhos, e se isso acontece mais com o rival distante.
+- **No sintético**, os extremos são o rival de 0° em quadrado (só cor em comum) e o de 180° em quadrado (nada em comum) **[decidir]**.
+
+### 1.5 Regras
+
+- **O efeito de X** é sempre a comparação entre a **base** e a **base + X**. O **efeito líquido** é esse efeito menos o do nulo.
+- **Comparar rivais** é comparar efeitos líquidos, cada um medido contra a mesma base. Duas condições "base + X" e "base + Y" **nunca** são comparadas diretamente, porque isso seria uma troca de rivais.
+- **Nenhuma tarefa é binária:** o mínimo são 3 classes.
+- **Custo por dataset:** CIFAR-100 e Fruits-360 têm 12 condições (10 + 2 sem "outros"); o sintético tem 15 (13 + 2). Com 5 sementes, são 60 a 75 redes por dataset.
 
 ## 2. Dados
 
 - **Mesmas imagens em todas as condições:** cada classe usa o mesmo conjunto de treino, validação e teste, sorteado com semente fixa e guardado em cache, como já fazem `cifar100/frutas.py` e `fruits360/f360.py`.
 - **Classes equilibradas:** todas as classes têm o mesmo número de imagens, incluindo "outros". **[decidir]** o N por dataset.
 - **"Outros"** é um pool fixo de classes neutras, com os mesmos exemplos em todas as condições. Ele exclui:
-  - a referência;
-  - os rivais;
-  - as classes usadas como sonda (seção 4.4);
+  - a referência, as âncoras e **todos** os rivais;
+  - as classes usadas como sonda (seção 4.5);
   - classes muito parecidas com a referência.
 - **Pendências por dataset:**
-  - Fruits-360: revisar o pool, que hoje contém *Quince* (marmelo, de forma parecida com a maçã) e *Limes* (lima, um cítrico).
-  - Sintético: "outros" ainda precisa ser criado, por exemplo com formas e cores que não pertencem a nenhum papel.
-- **Sintético:** as classes atuais misturam forma e cor. O triângulo é sempre verde, o quadrado sempre azul e o círculo sempre vermelho. Para separar os papéis, `dataset_sintetico.py` precisa gerar as classes da tabela da seção 1.
+  - CIFAR-100: `bowl`, `clock`, `lobster`, `bus` e `keyboard` estão no pool atual. Elas entram em `EXCLUIDAS_DE_OUTROS`, e o sorteio das 40 classes é refeito.
+  - Fruits-360: revisar o pool, que hoje contém *Quince* (marmelo, de forma parecida com a maçã) e *Limes* (lima, um cítrico), e tirar dele as âncoras escolhidas.
+  - Sintético: "outros" e a grade de rivais ainda precisam ser gerados em `dataset_sintetico.py`. As classes atuais misturam forma e cor (o triângulo é sempre verde, o quadrado sempre azul e o círculo sempre vermelho).
 
 ## 3. Treino
 
 - **Arquitetura:** a VGG16-BN do `common.py`.
 - **Hiperparâmetros**, os do `base.ipynb`:
   - otimizador: SGD com Nesterov, lr 0,05, agenda OneCycle;
-  - 200 épocas, lote 128, dropout 0,5;
+  - lote 128, dropout 0,5;
   - augmentation: recorte com margem + espelhamento;
   - AMP ligado.
+- **Mesmo número de passos de otimização em todas as condições.** Uma tarefa com mais classes tem mais imagens por época. Com o número de épocas fixo, ela também teria mais passos de treino. O número de passos é fixado pelo da condição de 4 classes com 200 épocas, e as condições de 3 classes treinam pelo mesmo número de passos. **Implementação:** o número de épocas de cada condição é ajustado para dar esse total, e a agenda OneCycle é esticada para essas épocas. No CIFAR-100, são 3000 passos: 200 épocas com 4 classes (15 lotes por época) e 273 épocas com 3 classes (11 lotes por época).
 - **Sementes:** 5 sementes (0 a 4). A semente muda a inicialização, a ordem dos lotes e o augmentation. A divisão dos dados é fixa.
 - **Resolução:** uma por dataset no núcleo. **[decidir]**: sintético ?, CIFAR-100 32 px, Fruits-360 96 px.
   - O sintético hoje usa 256 px, 30 épocas e uma única semente, e precisa ser alinhado ao restante.
@@ -83,7 +145,15 @@ Uma **troca** compara duas condições em que um rival sai e outro entra ao mesm
 
 ## 4. Análises do núcleo
 
-São feitas nos três datasets, nesta ordem.
+São feitas nos três datasets, nesta ordem. Cada análise responde a uma parte da hipótese:
+
+| análise | pergunta |
+|---|---|
+| 4.1 desempenho | as redes aprenderam a tarefa? |
+| 4.2 CKA | **quanto** a representação da referência muda com cada rival? |
+| 4.3 dependência de pistas | **qual atributo** a rede usa para reconhecer a referência? |
+| 4.4 complexidade | a representação fica **mais simples ou mais detalhada**? |
+| 4.5 especificidade | o que muda no **comportamento**? |
 
 ### 4.1 Desempenho
 
@@ -98,46 +168,55 @@ Usar `cka/cka.py`.
 - **Imagens:** as de **teste da referência**. O conjunto é fixo e idêntico para todas as redes.
 - **Medida:** CKA linear debiased, camada a camada (conv1_1 … conv5_3, fc1, fc2), com o mapa de ativação inteiro achatado.
 - **Piso de ruído:** o CKA entre as sementes de uma mesma condição (`cka.piso`).
-- **Efeito do rival X**, dentro do mesmo mundo (com ou sem "outros"):
+- **Efeito do rival X:**
 
-  > Δ(X) = CKA médio dentro das condições − CKA médio entre "completa" e "sem X"
+  > Δ(X) = CKA médio dentro das condições − CKA médio entre "base" e "base + X"
+  >
+  > Δ líquido(X) = Δ(X) − Δ(nulo)
 
-  - O p-valor vem do teste de permutação exato (`cka.comparar_condicoes`). Com 5 + 5 redes há 126 divisões possíveis, então o menor p é 1/126 ≈ 0,008.
+  - O p-valor de cada Δ vem do teste de permutação exato (`cka.teste_permutacao`). Com 5 + 5 redes há 126 divisões possíveis, então o menor p é 1/126 ≈ 0,008.
   - Reportar também o critério conservador: todos os pares entre condições ficam abaixo de todos os pares dentro delas.
-- **Efeito de "outros":** Δ entre "completa" e "completa sem outros".
-- **Interação:** Δ(X) sem "outros" − Δ(X) com "outros", para cada rival.
-- **Regras:**
-  - Nunca usar o CKA entre duas condições de remoção ("sem X" contra "sem Y") para medir efeitos: é uma troca (seção 1).
-  - Nunca usar o CKA entre mundos diferentes (com e sem "outros") para medir o efeito de um rival.
-- **Figura padrão:** Δ por camada, com uma linha por rival e um painel por mundo.
+- **Efeito de "outros":** Δ entre "base + X" e "base + X sem outros", para os dois extremos (seção 1.4).
+- **Figura padrão:** Δ líquido por camada, uma linha por rival, colorida pela posição no ranking.
 
-### 4.3 CRAFT: o que muda
+### 4.3 Dependência de pistas: qual atributo a rede usa
 
-Usar `conceitos/craft_xplique.py`.
+Cada transformação tira uma pista das imagens de teste da referência e mantém as outras. Se o acerto cai muito, a pista era usada.
 
-- **Parâmetros fixos:** a mesma camada **[decidir]** (por exemplo, conv5_3) e o mesmo número de conceitos k **[decidir]** em todos os datasets. O tamanho do recorte é proporcional à resolução.
-- **Imagens:** as de teste da referência que a rede classificou corretamente, partindo do mesmo conjunto base em todas as redes.
-- **Estabilidade:** só são interpretados os conceitos consistentes entre as sementes, como em `conceitos/craft_sementes.ipynb`.
-- **Rotulagem:**
-  - cada conceito recebe um rótulo de um vocabulário fixo: *cor*, *forma/contorno*, *textura*, *parte* (cabo, folha) ou *fundo/contexto*;
-  - duas pessoas rotulam, **sem saber a condição**;
-  - os desacordos são reportados.
-- **Medida:** a importância somada de cada rótulo em cada condição, como média sobre as sementes.
+- **Cor:** tons de cinza e rotação de matiz.
+- **Forma:** blocos embaralhados, que mantêm cor e textura locais.
+- **Textura:** desfoque, que mantém cor e forma.
+- **Conflito de pistas:** imagens com a cor de uma classe e a forma de outra. Elas mostram qual pista decide quando as duas discordam. No sintético, a grade de estímulos já faz isso por construção.
+- **Medida:** a queda de acerto por pista, em cada condição. O efeito de X é a diferença entre "base + X" e a base, descontado o nulo.
+- Implementação de referência: `transformacoes()` e `sinteticos()` em `cifar100/analises.py`.
 
-### 4.4 Especificidade: o efeito no comportamento
+### 4.4 Complexidade: mais simples ou mais detalhada
+
+- **Dimensionalidade efetiva:** a *participation ratio* das ativações da referência, nas mesmas camadas do CKA. Uma representação mais detalhada deve ocupar mais dimensões.
+- **CRAFT** (`conceitos/craft_xplique.py`):
+  - a mesma camada **[decidir]** (por exemplo, conv5_3) e o mesmo número de conceitos k **[decidir]** em todos os datasets, com o recorte proporcional à resolução;
+  - imagens: as de teste da referência classificadas corretamente, partindo do mesmo conjunto base em todas as redes;
+  - só são interpretados os conceitos consistentes entre as sementes, como em `conceitos/craft_sementes.ipynb`;
+  - **medida de complexidade:** o número de conceitos necessários para explicar 90% da importância;
+  - **rotulagem:** cada conceito recebe um rótulo de um vocabulário fixo (*cor*, *forma/contorno*, *textura*, *parte*, *fundo/contexto*). Duas pessoas rotulam **sem saber a condição**, e os desacordos são reportados.
+
+### 4.5 Especificidade: o efeito no comportamento
 
 - **Sondas:** classes que nunca entram em nenhum treino, em dois grupos:
-  - **parecidas com a referência** (vermelhas e/ou redondas): cereja e romã no Fruits-360; papoula e rosa no CIFAR-100; círculo laranja e pentágono vermelho no sintético;
-  - **neutras.**
-- **Medida:** a fração de cada grupo classificada como referência, como média ± desvio-padrão sobre as sementes.
-- **Linha de base:** o acaso, que é 1 / número de classes da condição. Ela muda quando "outros" é retirado.
-- Referência de implementação: `especificidade()` em `cifar100/analises.py`.
+  - **parecidas com a referência** (vermelhas e/ou redondas): papoula, rosa e tulipa no CIFAR-100; cereja e romã no Fruits-360; formas e cores próximas da grade no sintético **[decidir]**;
+  - **neutras:** as demais classes fora do treino e fora de "outros".
+- **Medida:** a fração de cada grupo classificada como referência, e a margem da referência, como média ± desvio-padrão sobre as sementes.
+- **Linha de base:** o acaso, que é 1 / número de classes da condição.
+- Implementação de referência: `especificidade()` em `cifar100/analises.py`.
 
 ## 5. Estatística e relatório
 
 - Todos os números aparecem como média ± desvio-padrão sobre as 5 sementes.
+- **Teste principal (dose–resposta):** a correlação de Spearman entre a posição do rival no ranking e o efeito líquido, com teste de permutação sobre os rivais.
+  - **Camadas principais, fixadas antes:** `conv5_3` e `fc1`. As outras camadas são reportadas como descritivas, para não multiplicar testes.
+  - **No sintético,** no lugar do ranking: uma regressão do efeito líquido contra a distância de cor e a distância de forma.
 - **Todos** os testes feitos são reportados, inclusive os sem efeito. Não vale escolher depois só as camadas ou condições "boas".
-- Os três datasets recebem as mesmas tabelas e figuras, na mesma ordem: 4.1 → 4.2 → 4.3 → 4.4.
+- Os três datasets recebem as mesmas tabelas e figuras, na mesma ordem: 4.1 → 4.5.
 
 ## 6. Previsões
 
@@ -145,31 +224,35 @@ As previsões são registradas antes de rodar.
 
 | # | previsão | análise |
 |---|---|---|
-| P1 | Δ(Rp) ≥ Δ(Rc) > Δ(Rf) > Δ(Rd): quanto mais parecido o rival, mais a referência muda quando ele é removido | 4.2 |
-| P2 | Os efeitos se concentram nas camadas finais, e o de Rp é o mais concentrado nelas | 4.2 |
-| P3 | Sem "outros", todos os Δ crescem, e o de Rd é o que mais cresce | 4.2 |
-| P4 | Efeito de Rc: da completa para "sem Rc", ganham importância os conceitos de *cor*, e perdem os de *forma* e *textura* | 4.3 |
-| P5 | Efeito de Rp: da completa para "sem Rp", perdem importância os conceitos de *parte* (cabo) e de *forma/contorno* fino | 4.3 |
-| P6 | A especificidade cai da completa para "sem Rc" e da completa com "outros" para a completa sem "outros": mais sondas vermelhas são classificadas como referência | 4.4 |
+| P1 | O efeito líquido diminui ao longo do ranking: quanto mais parecido o rival, mais a representação da referência muda (Spearman negativo entre posição e efeito) | 4.2 |
+| P2 | Os efeitos se concentram nas camadas finais | 4.2 |
+| P3 | O nulo tem efeito pequeno, e os rivais do topo do ranking ficam acima dele | 4.2 |
+| P4 | Rivais que compartilham a cor (pimentão, lagosta, tomate, morango; no sintético, matiz próximo) reduzem a dependência da cor e aumentam a da forma ou da textura | 4.3 |
+| P5 | Rivais que compartilham a forma (laranja, relógio; no sintético, círculo com outro matiz) aumentam a dependência da cor | 4.3 |
+| P6 | No sintético, a dependência da forma cresce quando a distância de cor diminui, e a dependência da cor cresce quando a distância de forma diminui | 4.3 |
+| P7 | A complexidade da representação (dimensionalidade efetiva e número de conceitos) cresce com a semelhança do rival; o nulo fica no nível da base | 4.4 |
+| P8 | Com o rival mais parecido, aparecem conceitos de *parte* (cabo) e de *forma/contorno* fino | 4.4 |
+| P9 | Sem "outros", mais sondas são classificadas como referência, e o aumento é maior com o rival distante do que com o parecido | 4.5 |
 
 ## 7. Fora do núcleo
 
-Estas análises só são feitas depois que 4.1 a 4.4 estiverem prontas nos três datasets.
+Estas análises só são feitas depois que 4.1 a 4.5 estiverem prontas nos três datasets.
 
-- Resolução (32 contra 96 px) e o controle em tons de cinza, no Fruits-360.
-- Conflito de pistas de cor, forma e textura.
-- Transformações: rotação de matiz, embaralhamento e desfoque.
+- Resolução (32 contra 96 px) e o controle em tons de cinza, no Fruits-360, só nos extremos do ranking.
 - Visualização de features e de canais.
-- Os resultados preliminares no Fruits-360 (branch `feat/fruits360`) ficam registrados aqui como evidência exploratória:
+- Tipicidade: quais imagens da referência cada modelo considera mais típicas.
+- Os resultados preliminares no Fruits-360 (branch `feat/fruits360`) ficam registrados aqui como evidência exploratória. Naquele desenho, a laranja era fixa e o rival era trocado:
   - contra o tomate, a rede usa textura;
   - contra o morango, usa forma;
   - contra a pera, usa forma só em 96 px.
+- As redes dos desenhos anteriores do CIFAR-100 ficam em `cifar100/runs/legado/`.
 
 ## Decisões pendentes
 
-1. A forma do rival próximo no sintético: oval vermelho ou círculo vermelho com entalhe.
-2. A resolução e o N de imagens por classe em cada dataset. Detalhes finos como o "pescoço" da pera podem exigir uma resolução maior (no Fruits-360, só apareceram em 96 px).
-3. A camada e o k do CRAFT.
-4. O limiar de exclusão por acurácia.
-5. A composição de "outros" e das sondas no sintético.
-6. Revisar o pool de "outros" do Fruits-360 (*Quince*, *Limes*).
+1. Fruits-360: as âncoras, o oitavo rival e a confirmação do ranking.
+2. Sintético: as âncoras, a composição de "outros", as sondas e os extremos para o fator "outros".
+3. A resolução e o N de imagens por classe em cada dataset. Detalhes finos como o "pescoço" da pera podem exigir uma resolução maior (no Fruits-360, só apareceram em 96 px).
+4. ~~A implementação do número fixo de passos de otimização.~~ Decidido: as épocas são ajustadas por condição (seção 3).
+5. A camada e o k do CRAFT.
+6. O limiar de exclusão por acurácia.
+7. Revisar o pool de "outros" do Fruits-360 (*Quince*, *Limes*).
