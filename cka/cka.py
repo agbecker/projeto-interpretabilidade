@@ -113,13 +113,13 @@ def carregar_rede(caminho, arquivo="model.pt", device=DEV):
     return m.to(device).eval()
 
 
-def redes_do_repositorio(raiz):
+def redes_do_repositorio(raiz, dataset):
     """Lista (nome, condição, caminho) das redes treinadas no repositório, nos dois layouts:
     models/<usuario>_<teste>_<classes>.pt e <usuario>/<teste>/<classes>/model.pt. A condição é o conjunto de classes
     (redes com as mesmas classes contam como sementes diferentes)."""
     raiz = Path(raiz)
     out = {}
-    for p in sorted(raiz.glob("models/*.pt")):
+    for p in sorted(raiz.glob(f"models/{dataset}/*.pt")):
         partes = p.stem.split("_", 2)
         if len(partes) == 3:
             out[f"{partes[0]}/{partes[1]}/{partes[2]}"] = (partes[2], p)
