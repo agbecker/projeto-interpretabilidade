@@ -1,0 +1,12 @@
+{
+ "final": {
+  "test_acc": 1.0,
+  "per_class": {
+   "maçã": 1.0,
+   "laranja": 1.0,
+   "tomate": 1.0,
+   "outros": 1.0
+  }
+ },
+ "tempo_s": 467.7
+}
