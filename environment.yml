@@ -8,6 +8,7 @@ dependencies:
   - jupyterlab
   - tqdm
   - scikit-learn
+  - scipy
   - pip
   - pip:
       # Wheels CUDA 12.4. Confira com `nvidia-smi` no servidor; se o driver

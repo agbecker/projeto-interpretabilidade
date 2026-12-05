@@ -1,0 +1,54 @@
+{
+  "usuario": "alvaro",
+  "teste": "sintetico_nano_3",
+  "classes": null,
+  "seed": 3,
+  "dataset": "sintetico",
+  "data_dir": "/home/explain-celebi/alvie/projeto-interpretabilidade/dataset_sintetico",
+  "split": [
+    0.7,
+    0.2,
+    0.1
+  ],
+  "img_size": 256,
+  "augment": true,
+  "batch_size": 64,
+  "num_workers": 4,
+  "model_variant": "custom",
+  "dropout": 0.5,
+  "custom": {
+    "channels": [
+      3
+    ],
+    "kernel_size": 5,
+    "batchnorm": true,
+    "global_pool": "avg"
+  },
+  "epochs": 20,
+  "lr": 0.05,
+  "momentum": 0.9,
+  "weight_decay": 0.0005,
+  "label_smoothing": 0.0,
+  "amp": true,
+  "device": "auto",
+  "norm_mean": [
+    0.9254277348518372,
+    0.908151388168335,
+    0.9361666440963745
+  ],
+  "norm_std": [
+    0.260621577501297,
+    0.2868887186050415,
+    0.24254287779331207
+  ],
+  "selected": [
+    0,
+    1,
+    2
+  ],
+  "class_names": [
+    "circulo",
+    "quadrado",
+    "triangulo"
+  ]
+}

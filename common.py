@@ -118,7 +118,48 @@ class VGG16CIFAR(nn.Module):
         return self.classifier(x)
 
 
-def build_model(variant: str, num_classes: int, dropout: float = 0.5, pretrained: bool = True) -> nn.Module:
+class SmallCNN(nn.Module):
+    """CNN pequena e configurável: blocos [Conv -> BN (opcional) -> ReLU -> MaxPool 2x2],
+    seguidos de pooling global e um único linear até as classes.
+
+    Com channels=(6,) é uma rede com uma camada oculta de 6 filtros convolucionais. O pooling
+    global faz o logit de cada classe ser uma soma ponderada das 6 ativações médias (ou máximas),
+    o que deixa a contribuição de cada filtro diretamente legível nos pesos do linear.
+
+    Mantém os nomes `features` / `classifier` e o padrão Conv -> (BN|Identity) -> ReLU para
+    funcionar com `conv_layers` e com os notebooks de visualização.
+    """
+
+    def __init__(self, num_classes: int, channels=(6,), kernel_size: int = 5, batchnorm: bool = True,
+                 global_pool: str = "avg"):
+        super().__init__()
+        if global_pool not in ("avg", "max"):
+            raise ValueError(f"global_pool deve ser 'avg' ou 'max', não {global_pool!r}")
+        layers, in_ch = [], 3
+        for c in channels:
+            layers += [
+                nn.Conv2d(in_ch, c, kernel_size, padding=kernel_size // 2),
+                nn.BatchNorm2d(c) if batchnorm else nn.Identity(),
+                nn.ReLU(inplace=True),
+                nn.MaxPool2d(2, 2),
+            ]
+            in_ch = c
+        self.features = nn.Sequential(*layers)
+        self.pool = nn.AdaptiveAvgPool2d(1) if global_pool == "avg" else nn.AdaptiveMaxPool2d(1)
+        self.classifier = nn.Sequential(nn.Linear(in_ch, num_classes))
+
+    def forward(self, x):
+        x = self.features(x)
+        x = self.pool(x).flatten(1)
+        return self.classifier(x)
+
+
+def build_model(variant: str, num_classes: int, dropout: float = 0.5, pretrained: bool = True,
+                custom: dict | None = None) -> nn.Module:
+    """variant: "cifar" (VGG16-BN do zero), "imagenet" (VGG16-BN pré-treinada) ou
+    "custom" (SmallCNN, com os argumentos em `custom`)."""
+    if variant == "custom":
+        return SmallCNN(num_classes, **(custom or {}))
     if variant == "cifar":
         return VGG16CIFAR(num_classes, dropout)
     if variant == "imagenet":
@@ -187,6 +228,7 @@ def load_run(run_dir, device="cpu"):
     """Carrega o checkpoint de uma run. Retorna (model em eval, ckpt)."""
     ckpt = torch.load(Path(run_dir) / "model.pt", map_location=device)
     cfg = ckpt["cfg"]
-    model = build_model(cfg["model_variant"], len(ckpt["selected"]), cfg.get("dropout", 0.5), pretrained=False)
+    model = build_model(cfg["model_variant"], len(ckpt["selected"]), cfg.get("dropout", 0.5), pretrained=False,
+                        custom=cfg.get("custom"))
     model.load_state_dict(ckpt["model_state"])
     return model.to(device).eval(), ckpt

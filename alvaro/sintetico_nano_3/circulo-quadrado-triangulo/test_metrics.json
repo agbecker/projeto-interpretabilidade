@@ -1,0 +1,10 @@
+{
+  "test_acc": 0.98,
+  "per_class": {
+    "circulo": 0.95,
+    "quadrado": 0.99,
+    "triangulo": 1.0
+  },
+  "best_epoch": 14,
+  "val_acc": 0.9766666666666667
+}
