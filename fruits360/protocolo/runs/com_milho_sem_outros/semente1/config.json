@@ -1,0 +1,40 @@
+{
+ "condicao": "com_milho_sem_outros",
+ "classes": [
+  "maca",
+  "noz",
+  "milho"
+ ],
+ "seed": 1,
+ "epochs": 260,
+ "lr": 0.05,
+ "momentum": 0.9,
+ "weight_decay": 0.0005,
+ "batch_size": 128,
+ "dropout": 0.5,
+ "augment": true,
+ "n_treino": 405,
+ "n_val": 45,
+ "model_variant": "cifar",
+ "img_size": 96,
+ "dataset": "fruits360",
+ "passos": 2600,
+ "variedades": {
+  "maca": [
+   "Apple Braeburn",
+   "Apple Crimson Snow",
+   "Apple Golden",
+   "Apple Granny Smith",
+   "Apple Pink Lady",
+   "Apple Red",
+   "Apple Red Delicious",
+   "Apple Red Yellow"
+  ],
+  "noz": [
+   "Walnut"
+  ],
+  "milho": [
+   "Corn"
+  ]
+ }
+}

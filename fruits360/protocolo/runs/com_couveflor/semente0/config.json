@@ -1,0 +1,73 @@
+{
+ "condicao": "com_couveflor",
+ "classes": [
+  "maca",
+  "noz",
+  "couveflor",
+  "outros"
+ ],
+ "seed": 0,
+ "epochs": 200,
+ "lr": 0.05,
+ "momentum": 0.9,
+ "weight_decay": 0.0005,
+ "batch_size": 128,
+ "dropout": 0.5,
+ "augment": true,
+ "n_treino": 405,
+ "n_val": 45,
+ "model_variant": "cifar",
+ "img_size": 96,
+ "dataset": "fruits360",
+ "passos": 2600,
+ "variedades": {
+  "maca": [
+   "Apple Braeburn",
+   "Apple Crimson Snow",
+   "Apple Golden",
+   "Apple Granny Smith",
+   "Apple Pink Lady",
+   "Apple Red",
+   "Apple Red Delicious",
+   "Apple Red Yellow"
+  ],
+  "noz": [
+   "Walnut"
+  ],
+  "couveflor": [
+   "Cauliflower"
+  ],
+  "outros": [
+   "Avocado",
+   "Banana",
+   "Blueberry",
+   "Cactus fruit",
+   "Cantaloupe",
+   "Carambula",
+   "Cocos",
+   "Cucumber Ripe",
+   "Dates",
+   "Eggplant",
+   "Fig",
+   "Ginger Root",
+   "Granadilla",
+   "Grape Blue",
+   "Grape White",
+   "Guava",
+   "Huckleberry",
+   "Kiwi",
+   "Kohlrabi",
+   "Mangostan",
+   "Maracuja",
+   "Melon Piel de Sapo",
+   "Mulberry",
+   "Onion White",
+   "Papaya",
+   "Passion Fruit",
+   "Pepino",
+   "Physalis",
+   "Salak",
+   "Watermelon"
+  ]
+ }
+}

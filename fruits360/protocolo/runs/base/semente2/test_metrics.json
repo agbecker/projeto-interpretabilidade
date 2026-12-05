@@ -1,0 +1,23 @@
+{
+ "final": {
+  "test_acc": 1.0,
+  "per_class": {
+   "maca": 1.0,
+   "noz": 1.0,
+   "outros": 1.0
+  },
+  "epoch": 260,
+  "val_acc": 1.0
+ },
+ "melhor_val": {
+  "test_acc": 0.9777777791023254,
+  "per_class": {
+   "maca": 0.9933333396911621,
+   "noz": 1.0,
+   "outros": 0.9399999976158142
+  },
+  "epoch": 35,
+  "val_acc": 1.0
+ },
+ "tempo_s": 382.3
+}

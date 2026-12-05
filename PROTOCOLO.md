@@ -60,27 +60,29 @@ A semelhança de cada rival com a referência **não é medida**. Ela é um **ra
 
 São 10 condições: base, nulo e 8 rivais.
 
-#### Fruits-360 **[decidir]**
+#### Fruits-360 (definido)
 
-Proposta, com classes do dataset:
+Classes do dataset (variedades do Fruits-360 entre parênteses; cada classe é equilibrada entre as suas variedades):
 
 | papel | classe |
 |---|---|
-| referência | maçã (as 8 variedades) |
-| âncora | **[decidir]**, por exemplo *Walnut* (noz) |
-| segunda âncora (nulo) | **[decidir]**, por exemplo *Pineapple* (abacaxi) |
-| sondas parecidas | cereja, romã |
+| referência | maçã (as 8 variedades: *Apple Braeburn*, *Crimson Snow*, *Golden*, *Granny Smith*, *Pink Lady*, *Red*, *Red Delicious*, *Red Yellow*) |
+| âncora | ~~**[decidir]**~~ *Walnut* (noz) |
+| segunda âncora (nulo) | ~~**[decidir]**~~ *Pineapple* (abacaxi) |
+| sondas parecidas | cereja (*Cherry*, *Cherry Wax Red*), romã (*Pomegranate*) |
 
-| ranking | rival (proposta) | o que compartilha com a maçã |
+| ranking | rival | o que compartilha com a maçã |
 |---|---|---|
-| 1 | pera | categoria, forma, cor parcial, textura |
-| 2 | tomate | cor vermelha, forma redonda, brilho |
-| 3 | pimentão vermelho | cor vermelha, brilho |
-| 4 | laranja | forma redonda, fruta |
-| 5 | morango | cor vermelha, fruta |
-| 6 | batata vermelha | cor e forma parciais |
-| 7 | couve-flor | forma arredondada |
-| 8 | **[decidir]**: uma classe sem nada em comum | nada |
+| 1 | pera (as 8 variedades de *Pear*) | categoria, forma, cor parcial, textura |
+| 2 | tomate (*Tomato*, *Tomato Heart*, *Tomato Maroon*, *Tomato Cherry Red*) | cor vermelha, forma redonda, brilho |
+| 3 | pimentão vermelho (*Pepper Red*) | cor vermelha, brilho |
+| 4 | laranja (*Orange*) | forma redonda, fruta |
+| 5 | morango (*Strawberry*) | cor vermelha, fruta |
+| 6 | batata vermelha (*Potato Red*, *Potato Red Washed*) | cor e forma parciais |
+| 7 | couve-flor (*Cauliflower*) | forma arredondada |
+| 8 | ~~**[decidir]**: uma classe sem nada em comum~~ milho (*Corn*) | nada: alongado, amarelo, em grãos, não é fruta |
+
+O ranking proposto foi mantido como estava (ele é definido a priori e não deve ser ajustado pelos resultados preliminares). O milho foi escolhido como 8º rival por não ter cor, forma, textura nem categoria em comum com a maçã e por ter imagens suficientes (o gengibre, *Ginger Root*, tem só 297 de treino). Implementação: `fruits360/protocolo/frutas.py`.
 
 #### Sintético **[decidir]**
 
@@ -119,13 +121,14 @@ O efeito de "outros" é medido **só nos dois extremos do ranking** (o rival 1 e
 
 - **Mesmas imagens em todas as condições:** cada classe usa o mesmo conjunto de treino, validação e teste, sorteado com semente fixa e guardado em cache, como já fazem `cifar100/frutas.py` e `fruits360/f360.py`.
 - **Classes equilibradas:** todas as classes têm o mesmo número de imagens, incluindo "outros". **[decidir]** o N por dataset.
+  - Fruits-360 (decidido): 450 imagens de treino por classe (405 de treino + 45 de validação) e 150 de teste. O limite é a laranja, que tem só 479 imagens de treino no dataset.
 - **"Outros"** é um pool fixo de classes neutras, com os mesmos exemplos em todas as condições. Ele exclui:
   - a referência, as âncoras e **todos** os rivais;
   - as classes usadas como sonda (seção 4.5);
   - classes muito parecidas com a referência.
 - **Pendências por dataset:**
   - CIFAR-100: `bowl`, `clock`, `lobster`, `bus` e `keyboard` estão no pool atual. Elas entram em `EXCLUIDAS_DE_OUTROS`, e o sorteio das 40 classes é refeito.
-  - Fruits-360: revisar o pool, que hoje contém *Quince* (marmelo, de forma parecida com a maçã) e *Limes* (lima, um cítrico), e tirar dele as âncoras escolhidas.
+  - ~~Fruits-360: revisar o pool, que hoje contém *Quince* (marmelo, de forma parecida com a maçã) e *Limes* (lima, um cítrico), e tirar dele as âncoras escolhidas.~~ Feito: o pool tem 30 classes (`POOL_OUTROS` em `fruits360/protocolo/frutas.py`). Saíram *Quince*, *Limes*, as âncoras (*Walnut*, *Pineapple*), o milho (rival 8) e as classes do mesmo tipo de uma âncora ou de um rival (as outras nozes e as outras batatas).
   - Sintético: "outros" e a grade de rivais ainda precisam ser gerados em `dataset_sintetico.py`. As classes atuais misturam forma e cor (o triângulo é sempre verde, o quadrado sempre azul e o círculo sempre vermelho).
 
 ## 3. Treino
@@ -136,9 +139,10 @@ O efeito de "outros" é medido **só nos dois extremos do ranking** (o rival 1 e
   - lote 128, dropout 0,5;
   - augmentation: recorte com margem + espelhamento;
   - AMP ligado.
-- **Mesmo número de passos de otimização em todas as condições.** Uma tarefa com mais classes tem mais imagens por época. Com o número de épocas fixo, ela também teria mais passos de treino. O número de passos é fixado pelo da condição de 4 classes com 200 épocas, e as condições de 3 classes treinam pelo mesmo número de passos. **Implementação:** o número de épocas de cada condição é ajustado para dar esse total, e a agenda OneCycle é esticada para essas épocas. No CIFAR-100, são 3000 passos: 200 épocas com 4 classes (15 lotes por época) e 273 épocas com 3 classes (11 lotes por época).
+- **Mesmo número de passos de otimização em todas as condições.** Uma tarefa com mais classes tem mais imagens por época. Com o número de épocas fixo, ela também teria mais passos de treino. O número de passos é fixado pelo da condição de 4 classes com 200 épocas, e as condições de 3 classes treinam pelo mesmo número de passos. **Implementação:** o número de épocas de cada condição é ajustado para dar esse total, e a agenda OneCycle é esticada para essas épocas. No CIFAR-100, são 3000 passos: 200 épocas com 4 classes (15 lotes por época) e 273 épocas com 3 classes (11 lotes por época). No Fruits-360, são 2600 passos: 200 épocas com 4 classes (13 lotes por época) e 260 épocas com 3 classes (10 lotes por época).
 - **Sementes:** 5 sementes (0 a 4). A semente muda a inicialização, a ordem dos lotes e o augmentation. A divisão dos dados é fixa.
 - **Resolução:** uma por dataset no núcleo. **[decidir]**: sintético ?, CIFAR-100 32 px, Fruits-360 96 px.
+  - Fruits-360 (decidido): 96 px, a resolução em que detalhes como o "pescoço" da pera apareceram nos resultados preliminares.
   - O sintético hoje usa 256 px, 30 épocas e uma única semente, e precisa ser alinhado ao restante.
 - **Checkpoint analisado:** o da **última época**, para que todas as redes estejam no mesmo ponto do treino.
 - **Arquivos por rede:** `config.json`, `history.json`, `test_metrics.json` e os pesos, em `runs/<condição>/semente<k>/`. Os pesos são exportados para `models/`.
@@ -249,10 +253,11 @@ Estas análises só são feitas depois que 4.1 a 4.5 estiverem prontas nos três
 
 ## Decisões pendentes
 
-1. Fruits-360: as âncoras, o oitavo rival e a confirmação do ranking.
+1. ~~Fruits-360: as âncoras, o oitavo rival e a confirmação do ranking.~~ Decidido: noz e abacaxi, milho como 8º rival, ranking mantido (seção 1.3).
 2. Sintético: as âncoras, a composição de "outros", as sondas e os extremos para o fator "outros".
 3. A resolução e o N de imagens por classe em cada dataset. Detalhes finos como o "pescoço" da pera podem exigir uma resolução maior (no Fruits-360, só apareceram em 96 px).
+   - ~~Fruits-360~~ Decidido: 96 px; 450 imagens de treino (405 + 45 de validação) e 150 de teste por classe (seções 2 e 3). Faltam os outros datasets.
 4. ~~A implementação do número fixo de passos de otimização.~~ Decidido: as épocas são ajustadas por condição (seção 3).
 5. A camada e o k do CRAFT.
 6. O limiar de exclusão por acurácia.
-7. Revisar o pool de "outros" do Fruits-360 (*Quince*, *Limes*).
+7. ~~Revisar o pool de "outros" do Fruits-360 (*Quince*, *Limes*).~~ Feito (seção 2).
