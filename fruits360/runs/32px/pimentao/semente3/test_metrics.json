@@ -1,0 +1,12 @@
+{
+ "final": {
+  "test_acc": 0.996666669845581,
+  "per_class": {
+   "maçã": 0.9933333396911621,
+   "laranja": 1.0,
+   "pimentão vermelho": 1.0,
+   "outros": 0.9933333396911621
+  }
+ },
+ "tempo_s": 70.6
+}

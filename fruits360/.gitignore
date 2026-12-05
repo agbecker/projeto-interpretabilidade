@@ -1,0 +1,9 @@
+# dados baixados por baixar_dados.py e o cache de imagens
+dados/*.parquet
+dados/*.part
+dados/cache/
+# pesos das redes (65 × 2 × 60 MB); configuração, histórico e métricas ficam no repositório
+runs/**/*.pt
+dados/cache_protocolo/
+protocolo/runs/**/*.pt
+protocolo/treino.log
