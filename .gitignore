@@ -3,3 +3,7 @@ checkpoints/
 __pycache__/
 .ipynb_checkpoints/
 env
+cifar100/data/*
+cifar100/figuras/*
+cifar100/runs/*
+cifar100/relatorio/*
